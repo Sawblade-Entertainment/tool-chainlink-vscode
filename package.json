@@ -1,8 +1,8 @@
 {
   "name": "chainlink-vscode",
   "displayName": "ChainLink",
-  "description": "ChainLink for VS Code: lint Luau with chainlink check, run the Studio sync server, manage tools and packages, and upload assets to Roblox.",
-  "version": "0.1.0",
+  "description": "ChainLink for VS Code: install the ChainLink CLI, lint Luau with chainlink check, run the Studio sync server, manage tools and packages, and upload assets to Roblox.",
+  "version": "0.1.1",
   "publisher": "sawblade-entertainment",
   "license": "MIT",
   "repository": {
@@ -190,6 +190,18 @@
         "icon": "$(key)"
       },
       {
+        "command": "chainlink.installCli",
+        "title": "Install ChainLink CLI",
+        "category": "ChainLink",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "chainlink.checkCliUpdate",
+        "title": "Check for ChainLink CLI Updates",
+        "category": "ChainLink",
+        "icon": "$(sync)"
+      },
+      {
         "command": "chainlink.init",
         "title": "Initialize Project",
         "category": "ChainLink"
@@ -238,6 +250,11 @@
       ]
     },
     "viewsWelcome": [
+      {
+        "view": "chainlink.packages",
+        "contents": "The ChainLink CLI isn't installed.\n[Install ChainLink](command:chainlink.installCli)",
+        "when": "chainlink.cliMissing"
+      },
       {
         "view": "chainlink.packages",
         "contents": "No chain.toml in this workspace.\n[Initialize ChainLink Project](command:chainlink.init)",
@@ -418,6 +435,11 @@
           "default": "chainlink",
           "markdownDescription": "Path to the `chainlink` executable. When left as `chainlink`, the extension also looks in `~/.chainlink/bin`.",
           "scope": "machine-overridable"
+        },
+        "chainlink.cli.checkForUpdates": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Check GitHub once a day for a newer ChainLink CLI release and offer to run `chainlink update`."
         },
         "chainlink.check.enabled": {
           "type": "boolean",

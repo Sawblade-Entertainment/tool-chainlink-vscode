@@ -1,6 +1,6 @@
 import * as cp from "child_process";
 import * as vscode from "vscode";
-import { ChainlinkNotFoundError, run, showError, spawnLong } from "./cli";
+import { ChainlinkNotFoundError, chainlinkPath, reportMissing, run, showError, spawnLong } from "./cli";
 import { ServeStatus, parseStatusOutput, stripAnsi, syncState } from "./lib";
 import { Project, Projects } from "./project";
 
@@ -37,6 +37,11 @@ export class ServeManager implements vscode.Disposable {
       }),
     );
     this.render();
+  }
+
+  /** Whether this window started the running `chainlink serve` (so it can stop and restart it). */
+  get ownsServer(): boolean {
+    return this.process !== undefined;
   }
 
   get running(): boolean {
@@ -98,9 +103,10 @@ export class ServeManager implements vscode.Disposable {
     child.stdout?.on("data", onData);
     child.stderr?.on("data", onData);
     child.on("error", (err: NodeJS.ErrnoException) => {
-      const message = err.code === "ENOENT" ? new ChainlinkNotFoundError("chainlink").message : `chainlink serve: ${err.message}`;
+      const missing = err.code === "ENOENT";
+      const message = missing ? new ChainlinkNotFoundError(chainlinkPath()).message : `chainlink serve: ${err.message}`;
       this.log.appendLine(message);
-      void showError(message);
+      void (missing ? reportMissing(message) : showError(message));
     });
     child.on("close", (code, signal) => {
       if (this.process !== child) {

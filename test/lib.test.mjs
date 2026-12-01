@@ -185,3 +185,41 @@ test("requireName and Roblox metadata", () => {
   assert.deepEqual(meta, { services: ["Players"], creatable: ["Part"] });
   assert.equal(lib.parseRobloxMetadata("declare class X"), undefined);
 });
+
+test("chainlinkAssetName maps Node platform/arch to release assets", () => {
+  assert.equal(lib.chainlinkAssetName("darwin", "arm64"), "chainlink-darwin-arm64");
+  assert.equal(lib.chainlinkAssetName("darwin", "x64"), "chainlink-darwin-amd64");
+  assert.equal(lib.chainlinkAssetName("linux", "arm64"), "chainlink-linux-arm64");
+  assert.equal(lib.chainlinkAssetName("win32", "x64"), "chainlink-windows-amd64.exe");
+  assert.equal(lib.chainlinkAssetName("win32", "arm64"), "chainlink-windows-arm64.exe");
+  assert.equal(lib.chainlinkAssetName("freebsd", "x64"), undefined);
+  assert.equal(lib.chainlinkAssetName("linux", "ia32"), undefined);
+});
+
+test("sha256FromDigest reads GitHub asset digests", () => {
+  const hex = "a".repeat(64);
+  assert.equal(lib.sha256FromDigest(`sha256:${hex}`), hex);
+  assert.equal(lib.sha256FromDigest(`sha256:${hex.toUpperCase()}`), hex);
+  assert.equal(lib.sha256FromDigest(null), undefined);
+  assert.equal(lib.sha256FromDigest("sha512:abc"), undefined);
+  assert.equal(lib.sha256FromDigest("sha256:short"), undefined);
+});
+
+test("findOnPath searches PATH like a shell", () => {
+  const files = new Set(["/opt/bin/chainlink", "C:\\Tools\\chainlink.EXE"]);
+  const isFile = (p) => files.has(p);
+  assert.equal(lib.findOnPath("chainlink", { PATH: "/usr/bin::/opt/bin" }, "darwin", isFile), "/opt/bin/chainlink");
+  assert.equal(lib.findOnPath("chainlink", { PATH: "/usr/bin" }, "linux", isFile), undefined);
+  assert.equal(lib.findOnPath("chainlink", { Path: 'C:\\Windows;"C:\\Tools"', PATHEXT: ".COM;.EXE" }, "win32", isFile), "C:\\Tools\\chainlink.EXE");
+  assert.equal(lib.findOnPath("chainlink", {}, "linux", isFile), undefined);
+});
+
+test("parseChainlinkVersion reads release versions only", () => {
+  assert.equal(lib.parseChainlinkVersion("chainlink v0.2.7\n"), "v0.2.7");
+  assert.equal(lib.parseChainlinkVersion("\u001b[1mchainlink v1.10.0\u001b[0m"), "v1.10.0");
+  assert.equal(lib.parseChainlinkVersion("chainlink dev\n"), undefined);
+  assert.equal(lib.parseChainlinkVersion("chainlink v0.2.2-3-gabc1234\n"), undefined);
+  assert.equal(lib.parseChainlinkVersion("error: unknown command"), undefined);
+  assert.ok(lib.isNewer("v0.2.7", "v0.2.10"));
+  assert.ok(!lib.isNewer("v0.2.7", "v0.2.7"));
+});

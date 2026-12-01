@@ -4,6 +4,8 @@ VS Code support for [ChainLink](https://github.com/Sawblade-Entertainment/tool-c
 
 ## Features
 
+- **Installs ChainLink for you** — if the `chainlink` CLI isn't on your system, the extension offers to install it: it downloads the latest [release](https://github.com/Sawblade-Entertainment/tool-chainlink/releases) for your OS and CPU, checks its SHA-256 against GitHub's and runs `chainlink self-install`, which puts it in `~/.chainlink/bin`, adds that to your PATH and installs the Studio plugin. Run **ChainLink: Install ChainLink CLI** to install or reinstall it at any time.
+- **Keeps ChainLink up to date** — once a day, in a ChainLink project, the extension compares `chainlink version` with the latest release and, when there's a newer one, asks whether to update (**Update**, **Release Notes**, **Skip This Version**). Updating runs `chainlink update`, which also refreshes the Studio plugin; a sync server started from VS Code is restarted on the new version. Check by hand with **ChainLink: Check for ChainLink CLI Updates**.
 - **Syntax highlighting** — a Luau grammar for `.luau` files covering type annotations, generics, `type`/`export type`, `::` casts, interpolated strings, attributes and `--!` directives, plus ChainLink's own syntax: the `use`/`new`/`asset` macros (services, packages, module paths, instance classes and asset paths each get their own color), `mod`, `mod.priority` and the lifecycle hooks (`mod:init`, `mod:start`, `mod:playerAdded`, …). The macros are also highlighted in `.lua` files. If another extension (such as luau-lsp) also provides a Luau grammar, VS Code uses one of the two; the ChainLink macro highlighting is injected either way.
 - **IntelliSense for ChainLink macros** (Tab or Enter accepts):
   - `use "` → Roblox services (common ones first, the one matching `local Players = use "` preselected), your packages from `chain.toml`, and module paths: `./` and `../` siblings, `/shared/…` and `/packages/…` under ReplicatedStorage (from the sync roots, including `chainlink.json`), and `@alias/…` from `.luaurc`. Scripts (`.server.luau`/`.client.luau`) and init files are left out since they can't be required.
@@ -24,6 +26,7 @@ VS Code support for [ChainLink](https://github.com/Sawblade-Entertainment/tool-c
 | Setting | Default | |
 |---|---|---|
 | `chainlink.path` | `chainlink` | Executable; `~/.chainlink/bin` is checked when left as `chainlink` |
+| `chainlink.cli.checkForUpdates` | `true` | Check once a day for a newer ChainLink CLI and offer to update |
 | `chainlink.check.enabled` | `true` | Lint with `chainlink check` |
 | `chainlink.check.onSave` | `true` | Check on save |
 | `chainlink.check.onStartup` | `true` | Check when the workspace opens |

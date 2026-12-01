@@ -14,8 +14,13 @@ export function chainlinkPath(): string {
     return configured.startsWith("~") ? path.join(os.homedir(), configured.slice(1)) : configured;
   }
   // Editors started from the Dock / Start menu often miss the PATH entry self-install added.
-  const home = path.join(os.homedir(), ".chainlink", "bin", process.platform === "win32" ? "chainlink.exe" : "chainlink");
+  const home = homeChainlinkBinary();
   return fs.existsSync(home) ? home : configured;
+}
+
+/** Where `chainlink self-install` puts the binary. */
+export function homeChainlinkBinary(): string {
+  return path.join(os.homedir(), ".chainlink", "bin", process.platform === "win32" ? "chainlink.exe" : "chainlink");
 }
 
 function childEnv(): NodeJS.ProcessEnv {
@@ -41,6 +46,31 @@ export interface RunOptions {
 export class ChainlinkNotFoundError extends Error {
   constructor(bin: string) {
     super(`Could not run "${bin}". Install ChainLink or set "chainlink.path".`);
+  }
+}
+
+let missingHandler: ((message: string) => Promise<void>) | undefined;
+
+/** Sets what happens when chainlink can't be found (the installer offers to install it). */
+export function onChainlinkMissing(handler: (message: string) => Promise<void>): void {
+  missingHandler = handler;
+}
+
+/** Reports that chainlink can't be run, offering to install it when the installer is registered. */
+export async function reportMissing(message: string): Promise<void> {
+  if (missingHandler) {
+    await missingHandler(message);
+  } else {
+    await showError(message);
+  }
+}
+
+/** Shows an error from running chainlink, offering an install when it wasn't found. */
+export async function reportError(err: unknown): Promise<void> {
+  if (err instanceof ChainlinkNotFoundError) {
+    await reportMissing(err.message);
+  } else {
+    await showError(String(err instanceof Error ? err.message : err));
   }
 }
 
@@ -158,7 +188,7 @@ export async function runWithProgress(title: string, args: string[], cwd: string
     }
     return true;
   } catch (err) {
-    await showError(String(err instanceof Error ? err.message : err));
+    await reportError(err);
     return false;
   }
 }

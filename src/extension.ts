@@ -4,10 +4,12 @@ import * as vscode from "vscode";
 import { AssetManager, loginCloud } from "./assets";
 import { Checker } from "./check";
 import { registerCompletions } from "./completion";
-import { output, runWithProgress, spawnLong } from "./cli";
+import { output, reportMissing, runWithProgress, spawnLong } from "./cli";
 import { DependencyManager } from "./deps";
+import { installCommand, offerInstall, onDidInstallChainlink, registerInstaller, updateCliContext } from "./installer";
 import { Projects } from "./project";
 import { ServeManager } from "./serve";
+import { CliUpdater } from "./updater";
 
 let dashboard: cp.ChildProcess | undefined;
 
@@ -17,7 +19,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const serve = new ServeManager(projects);
   const deps = new DependencyManager(projects);
   const assets = new AssetManager(projects);
-  context.subscriptions.push(output, projects, checker, serve, deps, assets, registerCompletions(projects));
+  const updater = new CliUpdater(context.globalState, serve);
+  context.subscriptions.push(output, projects, checker, serve, deps, assets, registerCompletions(projects), registerInstaller());
 
   const command = (id: string, fn: (...args: any[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
 
@@ -29,6 +32,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await checker.check(project);
     }
   });
+
+  command("chainlink.installCli", () => installCommand());
+  command("chainlink.checkCliUpdate", () => updater.check(true));
+  context.subscriptions.push(
+    onDidInstallChainlink(() => checker.recheckAll()),
+    // A PATH or chainlink.path change can make the CLI appear or disappear.
+    vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration("chainlink.path") && updateCliContext()),
+  );
 
   command("chainlink.serve.start", () => serve.start());
   command("chainlink.serve.stop", () => serve.stop());
@@ -94,15 +105,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     dashboard = spawnLong(["ui"], project.root);
     dashboard.stdout?.on("data", (c: Buffer) => output.append(c.toString()));
     dashboard.stderr?.on("data", (c: Buffer) => output.append(c.toString()));
-    dashboard.on("error", (err) => output.appendLine(`chainlink ui: ${err.message}`));
+    dashboard.on("error", (err: NodeJS.ErrnoException) => {
+      output.appendLine(`chainlink ui: ${err.message}`);
+      if (err.code === "ENOENT") {
+        void reportMissing(`Could not run ChainLink to open the dashboard. Install ChainLink or set "chainlink.path".`);
+      }
+    });
   });
   context.subscriptions.push({ dispose: () => dashboard?.kill() });
 
   await projects.scan();
+  if (!updateCliContext() && projects.all.length > 0) {
+    // Offer once up front; the startup check would otherwise report the same thing as an error.
+    void offerInstall();
+    void deps.lookupLatest(false);
+    void assets.refresh();
+    return;
+  }
   checker.checkAllOnStartup();
   serve.autoStart();
   void deps.lookupLatest(false);
   void assets.refresh();
+  if (projects.all.length > 0) {
+    void updater.checkOnStartup();
+  }
 }
 
 export function deactivate(): void {

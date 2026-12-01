@@ -617,3 +617,63 @@ export function sideOf(rel: string, roots: RootMapping[]): Side | undefined {
   }
   return undefined;
 }
+
+// ---------- installing the chainlink CLI ----------
+
+/**
+ * The ChainLink release asset for a Node platform/arch, e.g. chainlink-darwin-arm64 or
+ * chainlink-windows-amd64.exe (the names tool-chainlink's Makefile builds). Undefined when
+ * no binary is published for it.
+ */
+export function chainlinkAssetName(platform: string, arch: string): string | undefined {
+  const os = ({ darwin: "darwin", linux: "linux", win32: "windows" } as Record<string, string>)[platform];
+  const cpu = ({ x64: "amd64", arm64: "arm64" } as Record<string, string>)[arch];
+  if (!os || !cpu) {
+    return undefined;
+  }
+  return `chainlink-${os}-${cpu}${os === "windows" ? ".exe" : ""}`;
+}
+
+/** The hex SHA-256 from a GitHub release asset digest ("sha256:<hex>"), if it has one. */
+export function sha256FromDigest(digest: string | null | undefined): string | undefined {
+  const m = /^sha256:([0-9a-f]{64})$/i.exec(digest?.trim() ?? "");
+  return m ? m[1].toLowerCase() : undefined;
+}
+
+/**
+ * Finds a bare command name on a PATH string the way a shell would (PATHEXT on Windows).
+ * `isFile` is injected so this stays free of fs.
+ */
+export function findOnPath(
+  command: string,
+  env: { PATH?: string; Path?: string; PATHEXT?: string },
+  platform: string,
+  isFile: (p: string) => boolean,
+): string | undefined {
+  const win = platform === "win32";
+  const sep = win ? ";" : ":";
+  const join = (dir: string, name: string) => (dir.endsWith("/") || dir.endsWith("\\") ? dir + name : dir + (win ? "\\" : "/") + name);
+  const exts = win ? ["", ...(env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
+  for (const dir of (env.PATH ?? env.Path ?? "").split(sep)) {
+    if (!dir) {
+      continue;
+    }
+    for (const ext of exts) {
+      const candidate = join(dir.replace(/^"(.*)"$/, "$1"), command + ext);
+      if (isFile(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The release version from `chainlink version` ("chainlink v0.2.7"). Undefined for builds made
+ * from source ("chainlink dev", `git describe` output such as v0.2.2-3-gabc1234), which ChainLink
+ * itself never offers to update.
+ */
+export function parseChainlinkVersion(stdout: string): string | undefined {
+  const m = /^chainlink\s+(v?\d+\.\d+\.\d+)\s*$/m.exec(stripAnsi(stdout));
+  return m?.[1];
+}

@@ -68,6 +68,23 @@ export async function toolReleases(repo: string, signal?: AbortSignal): Promise<
     .map((r) => ({ tag: r.tag_name, name: r.name ?? r.tag_name, prerelease: r.prerelease, published: r.published_at }));
 }
 
+/** Where the chainlink CLI is released. */
+export const chainlinkRepo = "Sawblade-Entertainment/tool-chainlink";
+
+export interface ReleaseAsset {
+  name: string;
+  size: number;
+  browser_download_url: string;
+  /** "sha256:<hex>", set by GitHub on assets uploaded since mid-2025. */
+  digest?: string | null;
+}
+
+/** The newest published (non-draft, non-prerelease) chainlink release. */
+export async function latestChainlinkRelease(signal?: AbortSignal): Promise<{ tag: string; assets: ReleaseAsset[] }> {
+  const rel = await getJson<{ tag_name: string; assets: ReleaseAsset[] }>(`${githubApi}/repos/${chainlinkRepo}/releases/latest`, githubHeaders(), signal);
+  return { tag: rel.tag_name, assets: rel.assets ?? [] };
+}
+
 export function packageHomepage(repo: string): string {
   return `https://wally.run/package/${repo}`;
 }

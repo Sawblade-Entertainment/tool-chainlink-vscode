@@ -1,6 +1,6 @@
 import * as path from "path";
 import * as vscode from "vscode";
-import { ChainlinkNotFoundError, errorSummary, output, run } from "./cli";
+import { ChainlinkNotFoundError, errorSummary, output, reportMissing, run } from "./cli";
 import { CheckDiagnostic, diagnosticCodeUrl, groupByFile, parseCheckOutput } from "./lib";
 import { Project, Projects } from "./project";
 
@@ -34,6 +34,15 @@ export class Checker implements vscode.Disposable {
 
   private get enabled(): boolean {
     return vscode.workspace.getConfiguration("chainlink").get("check.enabled", true);
+  }
+
+  /** Checks every project again (after ChainLink is installed). */
+  recheckAll(): void {
+    if (this.enabled) {
+      for (const p of this.projects.all) {
+        void this.check(p, { quiet: true });
+      }
+    }
   }
 
   /** Checks every project when the workspace opens. */
@@ -96,11 +105,7 @@ export class Checker implements vscode.Disposable {
       if (err instanceof ChainlinkNotFoundError) {
         if (!this.warnedMissing || !quiet) {
           this.warnedMissing = true;
-          void vscode.window.showErrorMessage(err.message, "Open Settings").then((pick) => {
-            if (pick) {
-              void vscode.commands.executeCommand("workbench.action.openSettings", "chainlink.path");
-            }
-          });
+          void reportMissing(err.message);
         }
       } else {
         output.appendLine(`chainlink check failed to start: ${err}`);

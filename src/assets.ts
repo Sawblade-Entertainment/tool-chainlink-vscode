@@ -2,7 +2,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
-import { errorSummary, run, runWithProgress, showError } from "./cli";
+import { errorSummary, reportError, run, runWithProgress, showError } from "./cli";
 import { AssetState, LockedAsset, assetProgressLine, assetState, assetTypeOf, parseAssetDryRun, parseAssetLock } from "./lib";
 import { Projects } from "./project";
 
@@ -234,7 +234,7 @@ export class AssetManager implements vscode.Disposable, vscode.TreeDataProvider<
     try {
       dry = await run(["assets", "--dry-run"], { cwd: project.root });
     } catch (err) {
-      await showError(String(err instanceof Error ? err.message : err));
+      await reportError(err);
       return;
     }
     if (dry.code !== 0) {
@@ -333,6 +333,6 @@ export async function loginCloud(cwd: string): Promise<void> {
       await showError(`chainlink login-cloud failed: ${errorSummary(res)}`);
     }
   } catch (err) {
-    await showError(String(err instanceof Error ? err.message : err));
+    await reportError(err);
   }
 }
