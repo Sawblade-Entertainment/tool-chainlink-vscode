@@ -1,0 +1,67 @@
+name: Test
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  # release.yml runs this before packaging a release.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Report every OS instead of stopping at the first failure.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # Builds the grammars and bundles, then runs node --test.
+      - name: Test
+        run: npm test
+
+      # scripts/grammars.mjs regenerates syntaxes/ during the build; the JSON is
+      # committed, so fail if someone edited the script without committing the output.
+      - name: Check generated grammars are committed
+        if: runner.os == 'Linux'
+        run: |
+          if ! git diff --exit-code -- syntaxes/; then
+            echo "syntaxes/ is out of date: run 'npm run build' and commit the result."
+            exit 1
+          fi
+
+      - name: Package extension
+        if: runner.os == 'Linux'
+        run: npm run package
+
+      - name: Upload VSIX
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          # Not 'vsix': release.yml calls this workflow and uploads that name itself.
+          name: vsix-ci
+          path: '*.vsix'
+          if-no-files-found: error

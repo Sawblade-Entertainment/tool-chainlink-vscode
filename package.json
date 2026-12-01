@@ -1,0 +1,474 @@
+{
+  "name": "chainlink-vscode",
+  "displayName": "ChainLink",
+  "description": "ChainLink for VS Code: lint Luau with chainlink check, run the Studio sync server, manage tools and packages, and upload assets to Roblox.",
+  "version": "0.1.0",
+  "publisher": "sawblade-entertainment",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sawblade-Entertainment/tool-chainlink-vscode"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Linters",
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "roblox",
+    "luau",
+    "chainlink",
+    "studio",
+    "sync"
+  ],
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#000000",
+    "theme": "dark"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/chain.toml",
+    "onLanguage:luau",
+    "onLanguage:lua"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "luau",
+        "aliases": [
+          "Luau",
+          "luau"
+        ],
+        "extensions": [
+          ".luau"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "luau",
+        "scopeName": "source.luau",
+        "path": "./syntaxes/luau.tmLanguage.json"
+      },
+      {
+        "scopeName": "chainlink.macros.injection",
+        "path": "./syntaxes/chainlink-macros.injection.tmLanguage.json",
+        "injectTo": [
+          "source.lua",
+          "source.luau"
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "chainlink.check",
+        "title": "Check Project",
+        "category": "ChainLink",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "chainlink.serve.start",
+        "title": "Start Sync Server",
+        "category": "ChainLink",
+        "icon": "$(play)"
+      },
+      {
+        "command": "chainlink.serve.stop",
+        "title": "Stop Sync Server",
+        "category": "ChainLink",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "chainlink.serve.restart",
+        "title": "Restart Sync Server",
+        "category": "ChainLink",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "chainlink.serve.toggle",
+        "title": "Start/Stop Sync Server",
+        "category": "ChainLink"
+      },
+      {
+        "command": "chainlink.serve.showOutput",
+        "title": "Show Sync Server Output",
+        "category": "ChainLink",
+        "icon": "$(output)"
+      },
+      {
+        "command": "chainlink.install",
+        "title": "Install Tools and Packages",
+        "category": "ChainLink",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "chainlink.addPackage",
+        "title": "Add Package…",
+        "category": "ChainLink",
+        "icon": "$(add)"
+      },
+      {
+        "command": "chainlink.addTool",
+        "title": "Add Tool…",
+        "category": "ChainLink",
+        "icon": "$(add)"
+      },
+      {
+        "command": "chainlink.dependency.update",
+        "title": "Update to Latest",
+        "category": "ChainLink",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "chainlink.dependency.changeVersion",
+        "title": "Change Version…",
+        "category": "ChainLink",
+        "icon": "$(versions)"
+      },
+      {
+        "command": "chainlink.dependency.remove",
+        "title": "Remove",
+        "category": "ChainLink",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "chainlink.dependency.openHomepage",
+        "title": "Open Homepage",
+        "category": "ChainLink",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "chainlink.dependencies.refresh",
+        "title": "Check for Updates",
+        "category": "ChainLink",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "chainlink.dependencies.updateAll",
+        "title": "Update All",
+        "category": "ChainLink",
+        "icon": "$(arrow-circle-up)"
+      },
+      {
+        "command": "chainlink.assets.upload",
+        "title": "Upload Assets to Roblox",
+        "category": "ChainLink",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "chainlink.assets.refresh",
+        "title": "Refresh Assets",
+        "category": "ChainLink",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "chainlink.assets.copyId",
+        "title": "Copy Asset ID",
+        "category": "ChainLink",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "chainlink.assets.copyReference",
+        "title": "Copy asset \"…\" Reference",
+        "category": "ChainLink",
+        "icon": "$(symbol-string)"
+      },
+      {
+        "command": "chainlink.assets.reveal",
+        "title": "Reveal in Explorer",
+        "category": "ChainLink"
+      },
+      {
+        "command": "chainlink.loginCloud",
+        "title": "Set Open Cloud API Key…",
+        "category": "ChainLink",
+        "icon": "$(key)"
+      },
+      {
+        "command": "chainlink.init",
+        "title": "Initialize Project",
+        "category": "ChainLink"
+      },
+      {
+        "command": "chainlink.selectProject",
+        "title": "Select Project",
+        "category": "ChainLink"
+      },
+      {
+        "command": "chainlink.openDashboard",
+        "title": "Open Dashboard",
+        "category": "ChainLink",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "chainlink.openChainToml",
+        "title": "Open chain.toml",
+        "category": "ChainLink",
+        "icon": "$(go-to-file)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "chainlink",
+          "title": "ChainLink",
+          "icon": "media/chainlink.svg"
+        }
+      ]
+    },
+    "views": {
+      "chainlink": [
+        {
+          "id": "chainlink.packages",
+          "name": "Packages"
+        },
+        {
+          "id": "chainlink.tools",
+          "name": "Tools"
+        },
+        {
+          "id": "chainlink.assets",
+          "name": "Assets"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "chainlink.packages",
+        "contents": "No chain.toml in this workspace.\n[Initialize ChainLink Project](command:chainlink.init)",
+        "when": "!chainlink.hasProject"
+      },
+      {
+        "view": "chainlink.packages",
+        "contents": "No packages yet.\n[Add Package](command:chainlink.addPackage)",
+        "when": "chainlink.hasProject"
+      },
+      {
+        "view": "chainlink.tools",
+        "contents": "No tools yet.\n[Add Tool](command:chainlink.addTool)",
+        "when": "chainlink.hasProject"
+      },
+      {
+        "view": "chainlink.assets",
+        "contents": "Put images, audio, models and videos in assets/ and upload them here.\n[Upload Assets](command:chainlink.assets.upload)",
+        "when": "chainlink.hasProject"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "chainlink.addPackage",
+          "when": "view == chainlink.packages && chainlink.hasProject",
+          "group": "navigation@1"
+        },
+        {
+          "command": "chainlink.dependencies.updateAll",
+          "when": "view == chainlink.packages && chainlink.hasProject",
+          "group": "navigation@2"
+        },
+        {
+          "command": "chainlink.install",
+          "when": "view == chainlink.packages && chainlink.hasProject",
+          "group": "navigation@3"
+        },
+        {
+          "command": "chainlink.dependencies.refresh",
+          "when": "view == chainlink.packages && chainlink.hasProject",
+          "group": "navigation@4"
+        },
+        {
+          "command": "chainlink.openChainToml",
+          "when": "view == chainlink.packages && chainlink.hasProject",
+          "group": "more@1"
+        },
+        {
+          "command": "chainlink.openDashboard",
+          "when": "view == chainlink.packages && chainlink.hasProject",
+          "group": "more@2"
+        },
+        {
+          "command": "chainlink.addTool",
+          "when": "view == chainlink.tools && chainlink.hasProject",
+          "group": "navigation@1"
+        },
+        {
+          "command": "chainlink.dependencies.updateAll",
+          "when": "view == chainlink.tools && chainlink.hasProject",
+          "group": "navigation@2"
+        },
+        {
+          "command": "chainlink.install",
+          "when": "view == chainlink.tools && chainlink.hasProject",
+          "group": "navigation@3"
+        },
+        {
+          "command": "chainlink.dependencies.refresh",
+          "when": "view == chainlink.tools && chainlink.hasProject",
+          "group": "navigation@4"
+        },
+        {
+          "command": "chainlink.assets.upload",
+          "when": "view == chainlink.assets && chainlink.hasProject",
+          "group": "navigation@1"
+        },
+        {
+          "command": "chainlink.assets.refresh",
+          "when": "view == chainlink.assets && chainlink.hasProject",
+          "group": "navigation@2"
+        },
+        {
+          "command": "chainlink.loginCloud",
+          "when": "view == chainlink.assets && chainlink.hasProject",
+          "group": "more@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "chainlink.dependency.update",
+          "when": "view =~ /^chainlink\\.(tools|packages)$/ && viewItem =~ /outdated/",
+          "group": "inline@1"
+        },
+        {
+          "command": "chainlink.dependency.remove",
+          "when": "view =~ /^chainlink\\.(tools|packages)$/ && viewItem =~ /^dep/",
+          "group": "inline@2"
+        },
+        {
+          "command": "chainlink.dependency.update",
+          "when": "view =~ /^chainlink\\.(tools|packages)$/ && viewItem =~ /outdated/",
+          "group": "1_modify@1"
+        },
+        {
+          "command": "chainlink.dependency.changeVersion",
+          "when": "view =~ /^chainlink\\.(tools|packages)$/ && viewItem =~ /^dep/",
+          "group": "1_modify@2"
+        },
+        {
+          "command": "chainlink.dependency.openHomepage",
+          "when": "view =~ /^chainlink\\.(tools|packages)$/ && viewItem =~ /^dep/",
+          "group": "2_open@1"
+        },
+        {
+          "command": "chainlink.dependency.remove",
+          "when": "view =~ /^chainlink\\.(tools|packages)$/ && viewItem =~ /^dep/",
+          "group": "3_remove@1"
+        },
+        {
+          "command": "chainlink.assets.copyReference",
+          "when": "view == chainlink.assets && viewItem =~ /^asset-file/",
+          "group": "inline@1"
+        },
+        {
+          "command": "chainlink.assets.copyId",
+          "when": "view == chainlink.assets && viewItem =~ /uploaded/",
+          "group": "1_copy@1"
+        },
+        {
+          "command": "chainlink.assets.copyReference",
+          "when": "view == chainlink.assets && viewItem =~ /^asset-file/",
+          "group": "1_copy@2"
+        },
+        {
+          "command": "chainlink.assets.reveal",
+          "when": "view == chainlink.assets && viewItem =~ /^asset/",
+          "group": "2_open@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "chainlink.dependency.update",
+          "when": "false"
+        },
+        {
+          "command": "chainlink.dependency.changeVersion",
+          "when": "false"
+        },
+        {
+          "command": "chainlink.dependency.remove",
+          "when": "false"
+        },
+        {
+          "command": "chainlink.dependency.openHomepage",
+          "when": "false"
+        },
+        {
+          "command": "chainlink.assets.copyId",
+          "when": "false"
+        },
+        {
+          "command": "chainlink.assets.copyReference",
+          "when": "false"
+        },
+        {
+          "command": "chainlink.assets.reveal",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "ChainLink",
+      "properties": {
+        "chainlink.path": {
+          "type": "string",
+          "default": "chainlink",
+          "markdownDescription": "Path to the `chainlink` executable. When left as `chainlink`, the extension also looks in `~/.chainlink/bin`.",
+          "scope": "machine-overridable"
+        },
+        "chainlink.check.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Lint and type-check Luau files with `chainlink check`."
+        },
+        "chainlink.check.onSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Run `chainlink check` when a Luau file, `chain.toml` or `selene.toml` is saved."
+        },
+        "chainlink.check.onStartup": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Run `chainlink check` when the workspace opens."
+        },
+        "chainlink.serve.autoStart": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Start `chainlink serve` automatically when the workspace opens."
+        },
+        "chainlink.serve.pollInterval": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 500,
+          "markdownDescription": "How often (ms) to ask `chainlink status` whether Studio is in sync."
+        },
+        "chainlink.dependencies.checkForUpdates": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Look up the latest versions of tools (GitHub releases) and packages (Wally registry) to show available updates."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build -- --production",
+    "build": "node scripts/grammars.mjs && node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/",
+    "package": "vsce package --no-dependencies --skip-license"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.0",
+    "smol-toml": "^1.3.0",
+    "typescript": "^5.6.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.0"
+  }
+}

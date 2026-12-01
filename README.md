@@ -1,0 +1,42 @@
+# ChainLink for VS Code
+
+VS Code support for [ChainLink](https://github.com/Sawblade-Entertainment/tool-chainlink) projects (folders with a `chain.toml`).
+
+## Features
+
+- **Syntax highlighting** — a Luau grammar for `.luau` files covering type annotations, generics, `type`/`export type`, `::` casts, interpolated strings, attributes and `--!` directives, plus ChainLink's own syntax: the `use`/`new`/`asset` macros (services, packages, module paths, instance classes and asset paths each get their own color), `mod`, `mod.priority` and the lifecycle hooks (`mod:init`, `mod:start`, `mod:playerAdded`, …). The macros are also highlighted in `.lua` files. If another extension (such as luau-lsp) also provides a Luau grammar, VS Code uses one of the two; the ChainLink macro highlighting is injected either way.
+- **IntelliSense for ChainLink macros** (Tab or Enter accepts):
+  - `use "` → Roblox services (common ones first, the one matching `local Players = use "` preselected), your packages from `chain.toml`, and module paths: `./` and `../` siblings, `/shared/…` and `/packages/…` under ReplicatedStorage (from the sync roots, including `chainlink.json`), and `@alias/…` from `.luaurc`. Scripts (`.server.luau`/`.client.luau`) and init files are left out since they can't be required.
+  - `new "` → creatable Instance classes.
+  - `asset "` → files in `assets/`, showing the uploaded `rbxassetid://` or a warning when the file isn't uploaded yet, with an image preview.
+  - `function mod:` → the bootstrapper hooks (`init`, `start`, `step`, `beat`, `draw`, `input`, `playerAdded`, …) with their parameters, writing the whole function. Only hooks for the file's side (client/server) that aren't already defined are offered. `mod.` offers `priority`.
+  - Services and classes come from the Roblox API cache `chainlink check` downloads (`~/.chainlink/cache/luau-lsp`), with a built-in list until it exists. For the rest of Roblox's API (members, methods, types), install the Luau Language Server extension; `chainlink init` already configures it.
+- **Linting** — runs `chainlink check --json` (luau-lsp type checking plus selene, with `use`/`new` resolved) when the workspace opens and whenever a `.luau`/`.lua` file, `chain.toml` or `selene.toml` is saved. Results appear as squiggles and in the Problems panel; selene codes link to their docs. Run it by hand with **ChainLink: Check Project**.
+- **Sync server** — a status bar item on the bottom left starts and stops `chainlink serve` with one click and shows whether Studio is in sync (*Waiting for Studio*, *Syncing*, *Synced*, *Sync error*), polling `chainlink status --json`. A server started in a terminal is detected too. Server output goes to the **ChainLink Serve** output channel.
+- **Packages and tools** — a ChainLink view in the activity bar lists `[Packages]` and `[Tools]` from `chain.toml`:
+  - **Add** a package: the razor packages (`vibeonline/razor*`) are suggested before you type, with their latest version and whether they are installed; typing searches the Wally registry. Add a tool from GitHub (popular Roblox tools suggested), then pick a version.
+  - See available updates (badge + yellow icon), **Update**, **Update All**, **Change Version…**, **Remove**, **Open Homepage**.
+  - Every change runs `chainlink add` / `remove` followed by `chainlink install -y`.
+- **Assets** — the Assets view shows each file in `assets/` as uploaded (with its ID), changed, new or skipped, based on `assets.lock.json`. The **Upload** button (in the view and the status bar, with a count of pending files) runs `chainlink assets --dry-run`, asks you to confirm the list, then uploads. Copy an asset's `rbxassetid://` or its `asset "path"` reference from the context menu. **Set Open Cloud API Key…** saves a key with `chainlink login-cloud`.
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `chainlink.path` | `chainlink` | Executable; `~/.chainlink/bin` is checked when left as `chainlink` |
+| `chainlink.check.enabled` | `true` | Lint with `chainlink check` |
+| `chainlink.check.onSave` | `true` | Check on save |
+| `chainlink.check.onStartup` | `true` | Check when the workspace opens |
+| `chainlink.serve.autoStart` | `false` | Start `chainlink serve` with the workspace |
+| `chainlink.serve.pollInterval` | `2000` | ms between `chainlink status` polls while serving |
+| `chainlink.dependencies.checkForUpdates` | `true` | Look up the latest tool/package versions (GitHub, Wally). Set `GITHUB_TOKEN` to raise GitHub's rate limit |
+
+## Development
+
+```bash
+npm install
+npm test          # builds, then tests the parsers (captured chainlink output) and the grammar (vscode-textmate)
+npm run package   # chainlink-vscode-<version>.vsix
+```
+
+Press F5 in VS Code with this folder open to launch an Extension Development Host.

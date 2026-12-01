@@ -1,0 +1,1256 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Luau",
+  "scopeName": "source.luau",
+  "patterns": [
+    {
+      "include": "#shebang"
+    },
+    {
+      "include": "#directive"
+    },
+    {
+      "include": "#statements"
+    }
+  ],
+  "repository": {
+    "shebang": {
+      "match": "\\A(#!).*$",
+      "name": "comment.line.shebang.luau",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.comment.luau"
+        }
+      }
+    },
+    "directive": {
+      "match": "^\\s*(--!)([A-Za-z_][A-Za-z0-9_]*)(.*)$",
+      "name": "comment.line.directive.luau",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.directive.luau"
+        },
+        "2": {
+          "name": "keyword.other.directive.luau"
+        },
+        "3": {
+          "name": "constant.other.directive-value.luau"
+        }
+      }
+    },
+    "statements": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#type-alias"
+        },
+        {
+          "include": "#function-lifecycle"
+        },
+        {
+          "include": "#function"
+        },
+        {
+          "include": "#local"
+        },
+        {
+          "include": "#for"
+        },
+        {
+          "include": "#expressions"
+        }
+      ]
+    },
+    "expressions": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#chainlink"
+        },
+        {
+          "include": "#function-lifecycle"
+        },
+        {
+          "include": "#function"
+        },
+        {
+          "include": "#cast"
+        },
+        {
+          "include": "#attribute"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#builtins"
+        },
+        {
+          "include": "#calls"
+        },
+        {
+          "include": "#members"
+        },
+        {
+          "include": "#table"
+        },
+        {
+          "include": "#parens"
+        },
+        {
+          "include": "#brackets"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#identifiers"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "begin": "--\\[(=*)\\[",
+          "end": "\\]\\1\\]",
+          "name": "comment.block.luau",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.begin.luau"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.end.luau"
+            }
+          }
+        },
+        {
+          "include": "#directive"
+        },
+        {
+          "match": "(---)(.*)$",
+          "name": "comment.line.documentation.luau",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.comment.luau"
+            },
+            "2": {
+              "patterns": [
+                {
+                  "include": "#doc-tags"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "match": "(--)(.*)$",
+          "name": "comment.line.double-dash.luau",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.comment.luau"
+            }
+          }
+        }
+      ]
+    },
+    "doc-tags": {
+      "match": "(?<=\\s|^)(@[A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.class.doc.luau"
+        }
+      }
+    },
+    "strings": {
+      "patterns": [
+        {
+          "begin": "\"",
+          "end": "\"|(?<!\\\\)$",
+          "name": "string.quoted.double.luau",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.luau"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.luau"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escapes"
+            }
+          ]
+        },
+        {
+          "begin": "'",
+          "end": "'|(?<!\\\\)$",
+          "name": "string.quoted.single.luau",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.luau"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.luau"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escapes"
+            }
+          ]
+        },
+        {
+          "begin": "\\[(=*)\\[",
+          "end": "\\]\\1\\]",
+          "name": "string.quoted.other.multiline.luau",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.luau"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "begin": "`",
+          "end": "`",
+          "name": "string.interpolated.luau",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.luau"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.luau"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\[{}`]",
+              "name": "constant.character.escape.luau"
+            },
+            {
+              "include": "#string-escapes"
+            },
+            {
+              "begin": "\\{",
+              "end": "\\}",
+              "name": "meta.template.expression.luau",
+              "contentName": "meta.embedded.line.luau",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.interpolation.begin.luau"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.interpolation.end.luau"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "#expressions"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "string-escapes": {
+      "patterns": [
+        {
+          "match": "\\\\(?:[abfnrtvz\\\\\"'\\n]|x\\h{2}|u\\{\\h+\\}|\\d{1,3})",
+          "name": "constant.character.escape.luau"
+        },
+        {
+          "match": "\\\\.",
+          "name": "invalid.illegal.character.escape.luau"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "match": "\\b0[xX][\\h_]+\\b",
+          "name": "constant.numeric.hex.luau"
+        },
+        {
+          "match": "\\b0[bB][01_]+\\b",
+          "name": "constant.numeric.binary.luau"
+        },
+        {
+          "match": "(?:\\b\\d[\\d_]*(?:\\.(?!\\.)[\\d_]*)?|(?<!\\.)\\.\\d[\\d_]*)(?:[eE][+-]?\\d[\\d_]*)?\\b",
+          "name": "constant.numeric.decimal.luau"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "\\b(?:break|continue|do|else|elseif|end|for|if|in|repeat|return|then|until|while)\\b",
+          "name": "keyword.control.luau"
+        },
+        {
+          "match": "\\blocal\\b",
+          "name": "storage.modifier.local.luau"
+        },
+        {
+          "match": "\\b(?:and|or|not)\\b",
+          "name": "keyword.operator.logical.luau"
+        },
+        {
+          "match": "\\b(?:true|false)\\b",
+          "name": "constant.language.boolean.luau"
+        },
+        {
+          "match": "\\bnil\\b",
+          "name": "constant.language.nil.luau"
+        },
+        {
+          "match": "\\.\\.\\.",
+          "name": "variable.language.varargs.luau"
+        },
+        {
+          "match": "\\bself\\b",
+          "name": "variable.language.self.luau"
+        },
+        {
+          "match": "\\bexport\\b(?=\\s+type\\b)",
+          "name": "storage.modifier.export.luau"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "match": "(?<![.:])\\b(?:assert|error|warn|print|pcall|xpcall|require|select|type|typeof|tostring|tonumber|pairs|ipairs|next|rawget|rawset|rawequal|rawlen|setmetatable|getmetatable|unpack|tick|time|wait|spawn|delay|elapsedTime|gcinfo|newproxy|collectgarbage|settings|UserSettings)\\b(?=\\s*[(\"'`{])",
+          "name": "support.function.builtin.luau"
+        },
+        {
+          "match": "(?<![.:])\\b(math|string|table|task|coroutine|bit32|utf8|buffer|debug|os|vector)(\\.)([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": {
+              "name": "support.constant.library.luau"
+            },
+            "2": {
+              "name": "punctuation.accessor.luau"
+            },
+            "3": {
+              "name": "support.function.library.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:])\\b(?:game|workspace|script|plugin|shared|Enum|Instance|Vector3|Vector2|Vector3int16|Vector2int16|CFrame|Color3|UDim|UDim2|BrickColor|TweenInfo|Ray|Region3|Region3int16|Rect|Random|DateTime|NumberSequence|NumberSequenceKeypoint|ColorSequence|ColorSequenceKeypoint|NumberRange|PhysicalProperties|RaycastParams|OverlapParams|Font|Axes|Faces|PathWaypoint|SharedTable|Content|RotationCurveKey|FloatCurveKey)\\b",
+          "name": "support.class.roblox.luau"
+        },
+        {
+          "match": "(?<![.:])\\b_G\\b|\\b_VERSION\\b",
+          "name": "support.constant.luau"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "match": "(:)\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:[(\"'{`]|\\[=*\\[))",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.method.luau"
+            },
+            "2": {
+              "name": "entity.name.function.method.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<!\\.)(\\.)(?!\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:[(\"'{`]|\\[=*\\[))",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.luau"
+            },
+            "2": {
+              "name": "entity.name.function.member.luau"
+            }
+          }
+        },
+        {
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*(?:[(\"'{`]|\\[=*\\[))",
+          "name": "entity.name.function.call.luau"
+        }
+      ]
+    },
+    "members": {
+      "patterns": [
+        {
+          "match": "(?<!\\.)(\\.)(?!\\.)\\s*([A-Z][A-Z0-9_]*)\\b(?![a-z])",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.luau"
+            },
+            "2": {
+              "name": "variable.other.constant.property.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<!\\.)(\\.)(?!\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.luau"
+            },
+            "2": {
+              "name": "variable.other.property.luau"
+            }
+          }
+        }
+      ]
+    },
+    "identifiers": {
+      "patterns": [
+        {
+          "match": "\\b[A-Z][A-Z0-9_]+\\b",
+          "name": "variable.other.constant.luau"
+        },
+        {
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b",
+          "name": "variable.other.luau"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "match": "==|~=|<=|>=",
+          "name": "keyword.operator.comparison.luau"
+        },
+        {
+          "match": "(?://|\\.\\.|[+\\-*/%^])=",
+          "name": "keyword.operator.assignment.compound.luau"
+        },
+        {
+          "match": "\\.\\.",
+          "name": "keyword.operator.concatenation.luau"
+        },
+        {
+          "match": "//|[+\\-*/%^]",
+          "name": "keyword.operator.arithmetic.luau"
+        },
+        {
+          "match": "#",
+          "name": "keyword.operator.length.luau"
+        },
+        {
+          "match": "[<>]",
+          "name": "keyword.operator.comparison.luau"
+        },
+        {
+          "match": "=",
+          "name": "keyword.operator.assignment.luau"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.luau"
+        },
+        {
+          "match": ";",
+          "name": "punctuation.terminator.statement.luau"
+        },
+        {
+          "match": ":",
+          "name": "punctuation.separator.colon.luau"
+        },
+        {
+          "match": "\\.",
+          "name": "punctuation.accessor.luau"
+        }
+      ]
+    },
+    "attribute": {
+      "match": "(@)([A-Za-z_][A-Za-z0-9_]*)",
+      "name": "meta.attribute.luau",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.attribute.luau"
+        },
+        "2": {
+          "name": "storage.modifier.attribute.luau"
+        }
+      }
+    },
+    "table": {
+      "begin": "\\{",
+      "end": "\\}",
+      "name": "meta.table.luau",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.table.begin.luau"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.table.end.luau"
+        }
+      },
+      "patterns": [
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(=)(?!=)",
+          "captures": {
+            "1": {
+              "name": "variable.other.property.key.luau"
+            },
+            "2": {
+              "name": "keyword.operator.assignment.luau"
+            }
+          }
+        },
+        {
+          "include": "#statements"
+        }
+      ]
+    },
+    "parens": {
+      "begin": "\\(",
+      "end": "\\)",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.parens.begin.luau"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.parens.end.luau"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#statements"
+        }
+      ]
+    },
+    "brackets": {
+      "begin": "\\[(?!=*\\[)",
+      "end": "\\]",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.brackets.begin.luau"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.brackets.end.luau"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#statements"
+        }
+      ]
+    },
+    "local": {
+      "begin": "\\b(local)\\b(?!\\s+function\\b)",
+      "end": "(?==)|(?=;)|$",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.modifier.local.luau"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "match": "(<)\\s*(const|close)\\s*(>)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.attribute.luau"
+            },
+            "2": {
+              "name": "storage.modifier.attribute.luau"
+            },
+            "3": {
+              "name": "punctuation.definition.attribute.luau"
+            }
+          }
+        },
+        {
+          "include": "#type-annotation"
+        },
+        {
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b",
+          "name": "variable.other.local.luau"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.luau"
+        }
+      ]
+    },
+    "for": {
+      "begin": "\\b(for)\\b",
+      "end": "(?==)|(?=\\bin\\b)|$",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.luau"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#type-annotation"
+        },
+        {
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b",
+          "name": "variable.other.local.luau"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.luau"
+        }
+      ]
+    },
+    "function": {
+      "begin": "\\b(?:(local)\\s+)?(function)\\b(?:\\s+((?:[A-Za-z_][A-Za-z0-9_]*\\s*[.:]\\s*)*)([A-Za-z_][A-Za-z0-9_]*))?",
+      "end": "(?<=\\))(?!\\s*:)|$",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.modifier.local.luau"
+        },
+        "2": {
+          "name": "storage.type.function.luau keyword.declaration.function.luau"
+        },
+        "3": {
+          "patterns": [
+            {
+              "include": "#function-name-prefix"
+            }
+          ]
+        },
+        "4": {
+          "name": "entity.name.function.luau"
+        }
+      },
+      "name": "meta.function.luau",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#generic-parameters"
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "name": "meta.parameters.luau",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.parameters.begin.luau"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.parameters.end.luau"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "match": "\\.\\.\\.",
+              "name": "variable.parameter.varargs.luau"
+            },
+            {
+              "match": "\\bself\\b",
+              "name": "variable.language.self.luau"
+            },
+            {
+              "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b",
+              "name": "variable.parameter.luau"
+            },
+            {
+              "match": ",",
+              "name": "punctuation.separator.parameter.luau"
+            },
+            {
+              "begin": "(:)",
+              "end": "(?=[,)])",
+              "beginCaptures": {
+                "1": {
+                  "name": "punctuation.separator.type.luau"
+                }
+              },
+              "name": "meta.type.annotation.luau",
+              "patterns": [
+                {
+                  "include": "#type"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "begin": "(?<=\\))\\s*(:)",
+          "end": "(?=[;=]|$)|(?=\\s*\\b(?:and|or|then|do|in|end|else|elseif|return|local|if|for|while|repeat|until|function|break|continue)\\b)",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.separator.type.luau"
+            }
+          },
+          "name": "meta.type.annotation.return.luau",
+          "patterns": [
+            {
+              "include": "#type"
+            }
+          ]
+        }
+      ]
+    },
+    "function-name-prefix": {
+      "patterns": [
+        {
+          "match": "\\bmod\\b",
+          "name": "variable.language.mod.chainlink"
+        },
+        {
+          "match": "\\bself\\b",
+          "name": "variable.language.self.luau"
+        },
+        {
+          "match": "[.:]",
+          "name": "punctuation.accessor.luau"
+        },
+        {
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b",
+          "name": "entity.name.namespace.luau"
+        }
+      ]
+    },
+    "generic-parameters": {
+      "begin": "<",
+      "end": ">",
+      "name": "meta.type.parameters.luau",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.typeparameters.begin.luau"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.typeparameters.end.luau"
+        }
+      },
+      "patterns": [
+        {
+          "match": "\\.\\.\\.",
+          "name": "keyword.operator.variadic.luau"
+        },
+        {
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b",
+          "name": "entity.name.type.parameter.luau"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.luau"
+        },
+        {
+          "begin": "=",
+          "end": "(?=[,>])",
+          "beginCaptures": {
+            "0": {
+              "name": "keyword.operator.assignment.luau"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#type"
+            }
+          ]
+        }
+      ]
+    },
+    "type-alias": {
+      "begin": "^\\s*(?:(export)\\s+)?(type)\\s+(?!function\\b)([A-Za-z_][A-Za-z0-9_]*)",
+      "end": "^(?!\\s*[|&])",
+      "name": "meta.type.declaration.luau",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.modifier.export.luau"
+        },
+        "2": {
+          "name": "storage.type.type.luau"
+        },
+        "3": {
+          "name": "entity.name.type.alias.luau"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#generic-parameters"
+        },
+        {
+          "match": "=",
+          "name": "keyword.operator.assignment.luau"
+        },
+        {
+          "include": "#type"
+        }
+      ]
+    },
+    "type-annotation": {
+      "begin": "(:)(?!:)",
+      "end": "(?=[,=;)]|$)|(?=\\s*\\b(?:and|or|then|do|in|end|else|elseif|return|local|if|for|while|repeat|until|function|break|continue)\\b)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.separator.type.luau"
+        }
+      },
+      "name": "meta.type.annotation.luau",
+      "patterns": [
+        {
+          "include": "#type"
+        }
+      ]
+    },
+    "cast": {
+      "begin": "(::)",
+      "end": "(?=[,;=)\\]}]|$|\\s*(?:[+\\-*/%^#~]|\\.\\.|==))|(?=\\s*\\b(?:and|or|then|do|in|end|else|elseif|return|local|if|for|while|repeat|until|function|break|continue)\\b)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.operator.type.cast.luau"
+        }
+      },
+      "name": "meta.type.cast.luau",
+      "patterns": [
+        {
+          "include": "#type"
+        }
+      ]
+    },
+    "type": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "begin": "\\b(typeof)\\s*(\\()",
+          "end": "\\)",
+          "beginCaptures": {
+            "1": {
+              "name": "support.function.builtin.luau"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.parens.end.luau"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#expressions"
+            }
+          ]
+        },
+        {
+          "match": "\\b(?:true|false)\\b",
+          "name": "constant.language.boolean.luau"
+        },
+        {
+          "match": "\\bnil\\b",
+          "name": "constant.language.nil.luau"
+        },
+        {
+          "match": "\\b(?:any|boolean|buffer|never|number|string|thread|unknown|vector|userdata)\\b",
+          "name": "support.type.primitive.luau"
+        },
+        {
+          "match": "\\.\\.\\.",
+          "name": "keyword.operator.variadic.luau"
+        },
+        {
+          "match": "->",
+          "name": "keyword.operator.type.function.luau"
+        },
+        {
+          "match": "[?|&]",
+          "name": "keyword.operator.type.luau"
+        },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "name": "meta.type.table.luau",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.table.begin.luau"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.table.end.luau"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "match": "\\b(read|write)\\b(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*:)",
+              "name": "storage.modifier.access.luau"
+            },
+            {
+              "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(:)(?!:)",
+              "captures": {
+                "1": {
+                  "name": "variable.other.property.luau"
+                },
+                "2": {
+                  "name": "punctuation.separator.type.luau"
+                }
+              }
+            },
+            {
+              "begin": "\\[",
+              "end": "\\]",
+              "patterns": [
+                {
+                  "include": "#type"
+                }
+              ]
+            },
+            {
+              "match": "[,;]",
+              "name": "punctuation.separator.luau"
+            },
+            {
+              "match": ":",
+              "name": "punctuation.separator.type.luau"
+            },
+            {
+              "include": "#type"
+            }
+          ]
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "name": "meta.type.parens.luau",
+          "patterns": [
+            {
+              "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(:)(?!:)",
+              "captures": {
+                "1": {
+                  "name": "variable.parameter.luau"
+                },
+                "2": {
+                  "name": "punctuation.separator.type.luau"
+                }
+              }
+            },
+            {
+              "match": ",",
+              "name": "punctuation.separator.comma.luau"
+            },
+            {
+              "include": "#type"
+            }
+          ]
+        },
+        {
+          "begin": "<",
+          "end": ">",
+          "name": "meta.type.arguments.luau",
+          "patterns": [
+            {
+              "match": ",",
+              "name": "punctuation.separator.comma.luau"
+            },
+            {
+              "include": "#type"
+            }
+          ]
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(\\.)",
+          "captures": {
+            "1": {
+              "name": "entity.name.namespace.luau"
+            },
+            "2": {
+              "name": "punctuation.accessor.luau"
+            }
+          }
+        },
+        {
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b",
+          "name": "entity.name.type.luau"
+        }
+      ]
+    },
+    "chainlink": {
+      "patterns": [
+        {
+          "match": "(?<![.:\\w])(use)\\s*(\\(?)\\s*([\"'])([A-Z]\\w*)(\\3)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.use.chainlink"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            },
+            "3": {
+              "name": "string.quoted.luau punctuation.definition.string.begin.luau"
+            },
+            "4": {
+              "name": "string.quoted.luau support.class.service.chainlink"
+            },
+            "5": {
+              "name": "string.quoted.luau punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(use)\\s*(\\(?)\\s*([\"'])([a-z][\\w-]*)(\\3)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.use.chainlink"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            },
+            "3": {
+              "name": "string.quoted.luau punctuation.definition.string.begin.luau"
+            },
+            "4": {
+              "name": "string.quoted.luau entity.name.namespace.package.chainlink"
+            },
+            "5": {
+              "name": "string.quoted.luau punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(use)\\s*(\\(?)\\s*([\"'])([^\"'\\n]*)(\\3)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.use.chainlink"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            },
+            "3": {
+              "name": "string.quoted.luau punctuation.definition.string.begin.luau"
+            },
+            "4": {
+              "name": "string.quoted.luau string.other.path.module.chainlink"
+            },
+            "5": {
+              "name": "string.quoted.luau punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(new)\\s*(\\(?)\\s*([\"'])([A-Za-z_][A-Za-z0-9_]*)(\\3)",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.new.chainlink"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            },
+            "3": {
+              "name": "string.quoted.luau punctuation.definition.string.begin.luau"
+            },
+            "4": {
+              "name": "string.quoted.luau support.class.instance.chainlink"
+            },
+            "5": {
+              "name": "string.quoted.luau punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(asset)\\s*(\\(?)\\s*([\"'])([^\"'\\n]*)(\\3)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.asset.chainlink"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            },
+            "3": {
+              "name": "string.quoted.luau punctuation.definition.string.begin.luau"
+            },
+            "4": {
+              "name": "string.quoted.luau string.other.path.asset.chainlink"
+            },
+            "5": {
+              "name": "string.quoted.luau punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(?:(use)|(new)|(asset))(?=\\s*\\(|\\s+[A-Za-z_])(?!\\s+(?:and|or|then|do|in|end)\\b)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.use.chainlink"
+            },
+            "2": {
+              "name": "keyword.operator.new.chainlink"
+            },
+            "3": {
+              "name": "keyword.control.import.asset.chainlink"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(mod)\\b(?=\\s*[.:])",
+          "name": "variable.language.mod.chainlink"
+        },
+        {
+          "match": "(?<=\\bmod)\\s*(:)\\s*(init|start|step|beat|draw|input|playerAdded|playerRemoving|characterAdded|characterRemoving|close)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.method.luau"
+            },
+            "2": {
+              "name": "support.function.lifecycle.chainlink"
+            }
+          }
+        },
+        {
+          "match": "(?<=\\bmod)\\s*(\\.)\\s*(priority)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.luau"
+            },
+            "2": {
+              "name": "support.variable.property.chainlink"
+            }
+          }
+        }
+      ]
+    },
+    "function-lifecycle": {
+      "begin": "\\b(function)\\s+(mod)\\s*(:)\\s*(init|start|step|beat|draw|input|playerAdded|playerRemoving|characterAdded|characterRemoving|close)\\b",
+      "end": "(?<=\\))(?!\\s*:)|$",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.function.luau keyword.declaration.function.luau"
+        },
+        "2": {
+          "name": "variable.language.mod.chainlink"
+        },
+        "3": {
+          "name": "punctuation.accessor.luau"
+        },
+        "4": {
+          "name": "entity.name.function.luau support.function.lifecycle.chainlink"
+        }
+      },
+      "name": "meta.function.luau",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#generic-parameters"
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "name": "meta.parameters.luau",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.parameters.begin.luau"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.parameters.end.luau"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "match": "\\.\\.\\.",
+              "name": "variable.parameter.varargs.luau"
+            },
+            {
+              "match": "\\bself\\b",
+              "name": "variable.language.self.luau"
+            },
+            {
+              "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b",
+              "name": "variable.parameter.luau"
+            },
+            {
+              "match": ",",
+              "name": "punctuation.separator.parameter.luau"
+            },
+            {
+              "begin": "(:)",
+              "end": "(?=[,)])",
+              "beginCaptures": {
+                "1": {
+                  "name": "punctuation.separator.type.luau"
+                }
+              },
+              "name": "meta.type.annotation.luau",
+              "patterns": [
+                {
+                  "include": "#type"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "begin": "(?<=\\))\\s*(:)",
+          "end": "(?=[;=]|$)|(?=\\s*\\b(?:and|or|then|do|in|end|else|elseif|return|local|if|for|while|repeat|until|function|break|continue)\\b)",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.separator.type.luau"
+            }
+          },
+          "name": "meta.type.annotation.return.luau",
+          "patterns": [
+            {
+              "include": "#type"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

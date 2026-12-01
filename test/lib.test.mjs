@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+
+const require = createRequire(import.meta.url);
+const lib = require("../dist/lib.js");
+
+// Captured from `chainlink check --json` (chainlink v0.2.7).
+const checkJson = `{
+  "files": 3,
+  "errors": 1,
+  "warnings": 2,
+  "diagnostics": [
+    { "file": "shared/Bad.luau", "line": 1, "column": 1, "severity": "error", "code": "TypeError",
+      "message": "Expected this to be 'number', but got 'string'", "source": "luau-lsp" },
+    { "file": "shared/Bad.luau", "line": 1, "column": 7, "severity": "warning", "code": "LocalUnused",
+      "message": "Variable 'x' is never used; prefix with '_' to silence", "source": "luau-lsp" },
+    { "file": "server/A.luau", "line": 2, "column": 7, "severity": "warning", "code": "unused_variable",
+      "message": "unused", "source": "selene" }
+  ]
+}`;
+
+test("parseCheckOutput reads the check result and groups by file", () => {
+  const res = lib.parseCheckOutput(checkJson);
+  assert.equal(res.errors, 1);
+  assert.equal(res.diagnostics.length, 3);
+  assert.deepEqual(res.skipped, []);
+  const groups = lib.groupByFile(res.diagnostics);
+  assert.deepEqual([...groups.keys()], ["shared/Bad.luau", "server/A.luau"]);
+  assert.equal(groups.get("shared/Bad.luau").length, 2);
+});
+
+test("parseCheckOutput rejects non-JSON output", () => {
+  assert.throws(() => lib.parseCheckOutput("error: no chain.toml here"));
+});
+
+test("diagnosticCodeUrl links selene lints only", () => {
+  assert.equal(lib.diagnosticCodeUrl({ source: "selene", code: "unused_variable" }), "https://kampfkarren.github.io/selene/lints/unused_variable.html");
+  assert.equal(lib.diagnosticCodeUrl({ source: "luau-lsp", code: "TypeError" }), undefined);
+});
+
+test("parseStatusOutput and syncState", () => {
+  const base = { sessionId: "s", seq: 14, pending: 0, reloading: false, warnings: [] };
+  const synced = lib.parseStatusOutput(JSON.stringify({ ...base, inSync: true, clients: [{ connected: true, appliedSeq: 14, behind: 0 }] }));
+  assert.equal(lib.syncState(synced).state, "synced");
+  const waiting = lib.parseStatusOutput(JSON.stringify({ ...base, inSync: false, clients: [] }));
+  assert.equal(lib.syncState(waiting).state, "waiting");
+  const behind = lib.parseStatusOutput(JSON.stringify({ ...base, inSync: false, clients: [{ connected: true, appliedSeq: 10, behind: 4 }] }));
+  assert.deepEqual(lib.syncState(behind), { state: "syncing", detail: "Studio is 4 change(s) behind" });
+  const failing = lib.parseStatusOutput(JSON.stringify({ ...base, inSync: false, clients: [{ connected: true, appliedSeq: 10, behind: 4, error: "boom" }] }));
+  assert.equal(lib.syncState(failing).state, "error");
+  assert.equal(lib.parseStatusOutput("error: chainlink serve is not running on 127.0.0.1:8013"), undefined);
+});
+
+const toml = `[Package]
+  Name = "proj"
+  Version = "0.1.0"
+
+[Tools]
+  selene = "Kampfkarren/selene@0.32.0"
+  lsp = "JohnnyMorganz/luau-lsp@1.40.0" # pinned
+
+[Packages]
+  razorinput = "vibeonline/razorinput@0.1.0"
+  selene = "someone/selene@1.0.0"
+
+[Roblox]
+  UserId = 12345
+`;
+
+test("parseChainToml reads tools, packages and Roblox settings", () => {
+  const c = lib.parseChainToml(toml);
+  assert.equal(c.packageName, "proj");
+  assert.deepEqual(c.tools.map((t) => [t.alias, t.repo, t.version]), [
+    ["lsp", "JohnnyMorganz/luau-lsp", "1.40.0"],
+    ["selene", "Kampfkarren/selene", "0.32.0"],
+  ]);
+  assert.equal(c.packages[0].alias, "razorinput");
+  assert.equal(c.roblox.userId, 12345);
+});
+
+test("replaceSpecInToml edits only the entry in the right table, keeping comments", () => {
+  const next = lib.replaceSpecInToml(toml, "tool", "lsp", "JohnnyMorganz/luau-lsp@1.41.0");
+  assert.match(next, /lsp = "JohnnyMorganz\/luau-lsp@1\.41\.0" # pinned/);
+  const pkg = lib.replaceSpecInToml(toml, "package", "selene", "someone/selene@2.0.0");
+  assert.match(pkg, /selene = "Kampfkarren\/selene@0\.32\.0"/); // tool untouched
+  assert.match(pkg, /selene = "someone\/selene@2\.0\.0"/);
+  assert.equal(lib.replaceSpecInToml(toml, "tool", "missing", "a/b@1"), undefined);
+});
+
+test("defaultAlias matches what chainlink add uses as the key", () => {
+  assert.equal(lib.defaultAlias("Kampfkarren/selene@0.32.0"), "selene");
+  assert.equal(lib.defaultAlias("vibeonline/razorinput@0.1.0"), "razorinput");
+  assert.equal(lib.defaultAlias("nope"), undefined);
+});
+
+test("version comparison", () => {
+  assert.ok(lib.compareVersions("0.10.0", "0.9.0") > 0);
+  assert.ok(lib.compareVersions("v1.2.0", "1.2.0") === 0);
+  assert.ok(lib.compareVersions("1.0.0-beta", "1.0.0") < 0);
+  assert.equal(lib.latestVersion(["0.1.0", "0.2.0-rc.1", "0.1.7"]), "0.1.7");
+  assert.equal(lib.latestVersion(["0.1.0", "0.2.0-rc.1"], "0.2.0-beta"), "0.2.0-rc.1");
+  assert.ok(lib.isNewer("v0.32.0", "v0.33.0"));
+  assert.ok(!lib.isNewer("0.1.7", "0.1.7"));
+});
+
+test("asset types follow chainlink assets", () => {
+  assert.equal(lib.assetTypeOf("ui/icon.png"), "Image");
+  assert.equal(lib.assetTypeOf("sfx/hit.OGG"), "Audio");
+  assert.equal(lib.assetTypeOf("animations/walk.rbxm"), "Animation");
+  assert.equal(lib.assetTypeOf("props/walk.rbxm"), "Model");
+  assert.equal(lib.assetTypeOf("readme.md"), undefined);
+  assert.equal(lib.assetTypeOf("ui/.DS_Store"), undefined);
+});
+
+test("assetState compares the lock file hash and type", () => {
+  const lock = {
+    "a.png": { id: "1", hash: "h1", type: "Image" },
+    "animations/walk.rbxm": { id: "2", hash: "h2", type: "Model" },
+    "old.png": { id: "3", hash: "h3" },
+  };
+  assert.equal(lib.assetState("a.png", "h1", lock), "uploaded");
+  assert.equal(lib.assetState("a.png", "zz", lock), "changed");
+  assert.equal(lib.assetState("b.png", "h", lock), "new");
+  assert.equal(lib.assetState("animations/walk.rbxm", "h2", lock), "changed"); // was uploaded as a Model
+  assert.equal(lib.assetState("old.png", "h3", lock), "uploaded");
+  assert.equal(lib.assetState("notes.txt", "h", lock), "unsupported");
+});
+
+// Captured from `chainlink assets --dry-run` (chainlink v0.2.7).
+const dryRun = `warning: skipping assets/readme.md (not a type Roblox accepts)
+Would upload assets/animations/walk.rbxm (Animation)
+Would upload assets/spawn.png (Image)
+Would upload assets/ui/icon.png (Image)
+Would forget assets/gone.png
+    Finished 3 to upload, 0 up to date
+`;
+
+test("parseAssetDryRun lists the planned uploads", () => {
+  const plan = lib.parseAssetDryRun(dryRun);
+  assert.deepEqual(plan.upload, ["assets/animations/walk.rbxm (Animation)", "assets/spawn.png (Image)", "assets/ui/icon.png (Image)"]);
+  assert.deepEqual(plan.forget, ["assets/gone.png"]);
+  assert.equal(plan.summary, "3 to upload, 0 up to date");
+  assert.equal(lib.parseAssetDryRun("\x1b[1;36mWould upload\x1b[0m assets/x.png (Image)").upload[0], "assets/x.png (Image)");
+});
+
+test("assetProgressLine", () => {
+  assert.equal(lib.assetProgressLine("   Uploaded assets/x.png rbxassetid://123"), "Uploaded assets/x.png rbxassetid://123");
+  assert.equal(lib.assetProgressLine("warning: something"), undefined);
+});
+
+test("completionContext finds macro strings, hooks and mod members", () => {
+  assert.deepEqual(lib.completionContext('local Players = use "Pl'), { kind: "macro", macro: "use", content: "Pl", contentStart: 21, variable: "Players" });
+  assert.equal(lib.completionContext('x.Image = asset "ui/').content, "ui/");
+  assert.equal(lib.completionContext("local p = new('Pa").macro, "new");
+  assert.equal(lib.completionContext('local m = use("./ut').content, "./ut");
+  assert.equal(lib.completionContext('Instance.new "Pa').kind, "none"); // a method's string, not the macro
+  assert.equal(lib.completionContext('-- use "Pl').kind, "none");
+  assert.equal(lib.completionContext('print("use "').kind, "none");
+  assert.deepEqual(lib.completionContext("function mod:pl"), { kind: "lifecycle", typed: "pl", start: 13 });
+  assert.deepEqual(lib.completionContext("mod.pri"), { kind: "modMember", typed: "pri", start: 4 });
+  assert.equal(lib.completionContext("local x = obj:Get").kind, "none");
+  assert.equal(lib.completionContext("local x = us").kind, "code");
+});
+
+test("lifecycle helpers", () => {
+  assert.deepEqual([...lib.definedHooks("function mod:init()\nend\nfunction mod : start() end")], ["init", "start"]);
+  const roots = lib.parseRoots(undefined);
+  assert.equal(lib.sideOf("client/InputController.luau", roots), "client");
+  assert.equal(lib.sideOf("server/DataService.luau", roots), "server");
+  assert.equal(lib.sideOf("shared/Config.luau", roots), undefined);
+  const custom = lib.parseRoots('{"roots":[{"dir":"lib","target":"ReplicatedStorage.lib","package":true}]}');
+  assert.deepEqual(custom, [{ dir: "lib", target: "ReplicatedStorage.lib", package: true }]);
+  assert.equal(lib.parseRoots("not json"), lib.defaultRoots);
+});
+
+test("requireName and Roblox metadata", () => {
+  assert.equal(lib.requireName("Config.luau", false), "Config");
+  assert.equal(lib.requireName("data.json", false), "data");
+  assert.equal(lib.requireName("Boot.server.luau", false), undefined);
+  assert.equal(lib.requireName("init.luau", false), undefined);
+  assert.equal(lib.requireName("utils", true), "utils");
+  assert.equal(lib.requireName(".hidden", true), undefined);
+  const meta = lib.parseRobloxMetadata('--#METADATA#{"CREATABLE_INSTANCES": ["Part"], "SERVICES": ["Players"]}');
+  assert.deepEqual(meta, { services: ["Players"], creatable: ["Part"] });
+  assert.equal(lib.parseRobloxMetadata("declare class X"), undefined);
+});

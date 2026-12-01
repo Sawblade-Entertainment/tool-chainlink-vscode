@@ -1,0 +1,156 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "scopeName": "chainlink.macros.injection",
+  "injectionSelector": "L:source.lua -comment -string, L:source.luau -comment -string",
+  "patterns": [
+    {
+      "include": "#chainlink"
+    }
+  ],
+  "repository": {
+    "chainlink": {
+      "patterns": [
+        {
+          "match": "(?<![.:\\w])(use)\\s*(\\(?)\\s*([\"'])([A-Z]\\w*)(\\3)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.use.chainlink"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            },
+            "3": {
+              "name": "string.quoted.luau punctuation.definition.string.begin.luau"
+            },
+            "4": {
+              "name": "string.quoted.luau support.class.service.chainlink"
+            },
+            "5": {
+              "name": "string.quoted.luau punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(use)\\s*(\\(?)\\s*([\"'])([a-z][\\w-]*)(\\3)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.use.chainlink"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            },
+            "3": {
+              "name": "string.quoted.luau punctuation.definition.string.begin.luau"
+            },
+            "4": {
+              "name": "string.quoted.luau entity.name.namespace.package.chainlink"
+            },
+            "5": {
+              "name": "string.quoted.luau punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(use)\\s*(\\(?)\\s*([\"'])([^\"'\\n]*)(\\3)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.use.chainlink"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            },
+            "3": {
+              "name": "string.quoted.luau punctuation.definition.string.begin.luau"
+            },
+            "4": {
+              "name": "string.quoted.luau string.other.path.module.chainlink"
+            },
+            "5": {
+              "name": "string.quoted.luau punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(new)\\s*(\\(?)\\s*([\"'])([A-Za-z_][A-Za-z0-9_]*)(\\3)",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.new.chainlink"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            },
+            "3": {
+              "name": "string.quoted.luau punctuation.definition.string.begin.luau"
+            },
+            "4": {
+              "name": "string.quoted.luau support.class.instance.chainlink"
+            },
+            "5": {
+              "name": "string.quoted.luau punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(asset)\\s*(\\(?)\\s*([\"'])([^\"'\\n]*)(\\3)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.asset.chainlink"
+            },
+            "2": {
+              "name": "punctuation.section.parens.begin.luau"
+            },
+            "3": {
+              "name": "string.quoted.luau punctuation.definition.string.begin.luau"
+            },
+            "4": {
+              "name": "string.quoted.luau string.other.path.asset.chainlink"
+            },
+            "5": {
+              "name": "string.quoted.luau punctuation.definition.string.end.luau"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(?:(use)|(new)|(asset))(?=\\s*\\(|\\s+[A-Za-z_])(?!\\s+(?:and|or|then|do|in|end)\\b)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.use.chainlink"
+            },
+            "2": {
+              "name": "keyword.operator.new.chainlink"
+            },
+            "3": {
+              "name": "keyword.control.import.asset.chainlink"
+            }
+          }
+        },
+        {
+          "match": "(?<![.:\\w])(mod)\\b(?=\\s*[.:])",
+          "name": "variable.language.mod.chainlink"
+        },
+        {
+          "match": "(?<=\\bmod)\\s*(:)\\s*(init|start|step|beat|draw|input|playerAdded|playerRemoving|characterAdded|characterRemoving|close)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.method.luau"
+            },
+            "2": {
+              "name": "support.function.lifecycle.chainlink"
+            }
+          }
+        },
+        {
+          "match": "(?<=\\bmod)\\s*(\\.)\\s*(priority)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.luau"
+            },
+            "2": {
+              "name": "support.variable.property.chainlink"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
