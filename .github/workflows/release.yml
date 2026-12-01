@@ -74,21 +74,27 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
 
-  # Marketplace publishing runs only when the matching secret is set on the repo:
-  #   VSCE_PAT  - Azure DevOps PAT with Marketplace > Manage for the sawblade-entertainment publisher
-  #   OVSX_PAT  - Open VSX access token (for VSCodium, Cursor, etc.)
+  # Publishes stable tags (no '-') to Open VSX, the registry VSCodium, Cursor and
+  # similar editors use. Needs the OVSX_PAT repo secret: an open-vsx.org access
+  # token with publish rights on the sawblade-entertainment namespace.
   publish:
-    name: Publish to marketplaces
+    name: Publish to Open VSX
     needs: package
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
-      VSCE_PAT: ${{ secrets.VSCE_PAT }}
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
       VSIX: release/${{ needs.package.outputs.vsix }}
     steps:
+      - name: Check for OVSX_PAT
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "::error::OVSX_PAT secret is not set, so the release can't be published to Open VSX."
+            exit 1
+          fi
+
       - name: Download VSIX
         uses: actions/download-artifact@v4
         with:
@@ -100,17 +106,5 @@ jobs:
         with:
           node-version: 26
 
-      - name: Publish to VS Code Marketplace
-        if: ${{ env.VSCE_PAT != '' }}
-        run: npx --yes @vscode/vsce@3 publish --packagePath "$VSIX" --skip-duplicate
-
-      - name: Publish to Open VSX
-        if: ${{ env.OVSX_PAT != '' }}
+      - name: Publish
         run: npx --yes ovsx@0 publish "$VSIX" --pat "$OVSX_PAT" --skip-duplicate
-
-      - name: Note skipped marketplaces
-        if: ${{ env.VSCE_PAT == '' || env.OVSX_PAT == '' }}
-        run: |
-          [ -z "$VSCE_PAT" ] && echo "::notice::VSCE_PAT not set; skipped VS Code Marketplace."
-          [ -z "$OVSX_PAT" ] && echo "::notice::OVSX_PAT not set; skipped Open VSX."
-          true

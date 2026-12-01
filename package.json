@@ -4,7 +4,7 @@
   "description": "ChainLink for VS Code: lint Luau with chainlink check, run the Studio sync server, manage tools and packages, and upload assets to Roblox.",
   "version": "0.1.0",
   "publisher": "sawblade-entertainment",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/Sawblade-Entertainment/tool-chainlink-vscode"
@@ -459,7 +459,7 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test test/",
-    "package": "vsce package --no-dependencies --skip-license"
+    "package": "vsce package --no-dependencies"
   },
   "devDependencies": {
     "@types/node": "^20.17.0",
