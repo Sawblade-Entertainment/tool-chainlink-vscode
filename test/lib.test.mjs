@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
+import * as path from "node:path";
 
 const require = createRequire(import.meta.url);
 const lib = require("../dist/lib.js");
@@ -258,16 +259,19 @@ test("usedModulePaths finds module paths, not services, packages or comments", (
 });
 
 test("resolveUsePath resolves relative paths, synced roots and init files", () => {
-  const files = new Set(["/p/client/ui/Theme.luau", "/p/client/state/Store.luau", "/p/shared/Config.luau", "/p/shared/Sim/init.luau"]);
+  // Native paths, as the extension passes them: on Windows these become D:\p\client\….
+  const P = (p) => path.resolve(p);
+  const files = new Set(["/p/client/ui/Theme.luau", "/p/client/state/Store.luau", "/p/shared/Config.luau", "/p/shared/Sim/init.luau"].map(P));
   const isFile = (f) => files.has(f);
   const roots = lib.parseRoots(undefined);
-  const from = "/p/client/ui/Hud.luau";
-  assert.equal(lib.resolveUsePath("./Theme", from, "/p", roots, isFile), "/p/client/ui/Theme.luau");
-  assert.equal(lib.resolveUsePath("../state/Store", from, "/p", roots, isFile), "/p/client/state/Store.luau");
-  assert.equal(lib.resolveUsePath("/shared/Config", from, "/p", roots, isFile), "/p/shared/Config.luau");
-  assert.equal(lib.resolveUsePath("/shared/Sim", from, "/p", roots, isFile), "/p/shared/Sim/init.luau");
-  assert.equal(lib.resolveUsePath("./Missing", from, "/p", roots, isFile), undefined);
-  assert.equal(lib.resolveUsePath("/nowhere/X", from, "/p", roots, isFile), undefined);
+  const from = P("/p/client/ui/Hud.luau");
+  const root = P("/p");
+  assert.equal(lib.resolveUsePath("./Theme", from, root, roots, isFile), P("/p/client/ui/Theme.luau"));
+  assert.equal(lib.resolveUsePath("../state/Store", from, root, roots, isFile), P("/p/client/state/Store.luau"));
+  assert.equal(lib.resolveUsePath("/shared/Config", from, root, roots, isFile), P("/p/shared/Config.luau"));
+  assert.equal(lib.resolveUsePath("/shared/Sim", from, root, roots, isFile), P("/p/shared/Sim/init.luau"));
+  assert.equal(lib.resolveUsePath("./Missing", from, root, roots, isFile), undefined);
+  assert.equal(lib.resolveUsePath("/nowhere/X", from, root, roots, isFile), undefined);
 });
 
 test("storiesByModule finds the stories that draw a module, best first", () => {
