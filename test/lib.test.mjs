@@ -243,6 +243,57 @@ test("bladeKindOf tells GUIs from models", () => {
   assert.equal(lib.bladeKindOf("/a/place.rbxl"), undefined);
 });
 
+test("usedModulePaths finds module paths, not services, packages or comments", () => {
+  const src = [
+    'local Players = use "Players"',
+    'local vide = use("vide")',
+    'local Theme = use "./Theme"',
+    "local Store = use '../state/Store'",
+    'local Config = use "/shared/Config"',
+    '-- local Old = use "./Old"',
+    '--[[ use "./Older" ]]',
+    'local Theme2 = use "./Theme"',
+  ].join("\n");
+  assert.deepEqual(lib.usedModulePaths(src), ["./Theme", "../state/Store", "/shared/Config"]);
+});
+
+test("resolveUsePath resolves relative paths, synced roots and init files", () => {
+  const files = new Set(["/p/client/ui/Theme.luau", "/p/client/state/Store.luau", "/p/shared/Config.luau", "/p/shared/Sim/init.luau"]);
+  const isFile = (f) => files.has(f);
+  const roots = lib.parseRoots(undefined);
+  const from = "/p/client/ui/Hud.luau";
+  assert.equal(lib.resolveUsePath("./Theme", from, "/p", roots, isFile), "/p/client/ui/Theme.luau");
+  assert.equal(lib.resolveUsePath("../state/Store", from, "/p", roots, isFile), "/p/client/state/Store.luau");
+  assert.equal(lib.resolveUsePath("/shared/Config", from, "/p", roots, isFile), "/p/shared/Config.luau");
+  assert.equal(lib.resolveUsePath("/shared/Sim", from, "/p", roots, isFile), "/p/shared/Sim/init.luau");
+  assert.equal(lib.resolveUsePath("./Missing", from, "/p", roots, isFile), undefined);
+  assert.equal(lib.resolveUsePath("/nowhere/X", from, "/p", roots, isFile), undefined);
+});
+
+test("storiesByModule finds the stories that draw a module, best first", () => {
+  const graph = {
+    "/ui/App.story.luau": ["/ui/Sample.luau"],
+    "/ui/App.long.story.luau": ["/ui/Sample.luau"],
+    "/ui/App.results.story.luau": ["/ui/Sample.luau"],
+    "/ui/Hud.story.luau": ["/ui/Hud.luau"],
+    "/ui/Sample.luau": ["/ui/App.luau"],
+    "/ui/App.luau": ["/ui/Hud.luau", "/ui/Results.luau"],
+    "/ui/Hud.luau": ["/ui/Theme.luau", "/ui/App.luau"], // cycles are fine
+  };
+  const stories = Object.keys(graph).filter((f) => f.endsWith(".story.luau"));
+  const by = lib.storiesByModule(stories, (f) => graph[f] ?? []);
+  assert.deepEqual(by.get("/ui/Hud.luau")[0], { story: "/ui/Hud.story.luau", via: [] });
+  assert.deepEqual(by.get("/ui/Hud.luau")[1], { story: "/ui/App.story.luau", via: ["/ui/Sample.luau", "/ui/App.luau"] });
+  assert.deepEqual(by.get("/ui/Results.luau").map((u) => u.story), [
+    "/ui/App.results.story.luau",
+    "/ui/App.story.luau",
+    "/ui/Hud.story.luau",
+    "/ui/App.long.story.luau",
+  ]);
+  assert.equal(by.get("/ui/Theme.luau").length, 4);
+  assert.equal(by.has("/ui/App.story.luau"), false);
+});
+
 test("bladeUiArgs passes devices, boxes and story times", () => {
   assert.deepEqual(lib.bladeUiArgs("hud.rbxmx", "/t/o.png", { devices: [], boxes: false, time: "" }), ["ui", "render", "hud.rbxmx", "-o", "/t/o.png", "-json"]);
   assert.deepEqual(
@@ -292,4 +343,19 @@ test("parseBladeModelInfo summarizes counts, size and surface problems", () => {
     triangles: 5821, vertices: 3083, parts: 3, size: [4, 8.2, 1.25], units: "cm",
     problems: ["AtlasUVMarker: 3 edges with a face on one side only"], warnings: [],
   });
+});
+
+test("bladeModelArgs renders one view from an orbit camera", () => {
+  const opts = { views: ["front", "top"], shading: "lit", wire: false, size: 512 };
+  assert.deepEqual(
+    lib.bladeModelArgs("rig.fbx", "o.png", opts, { orbit: { yaw: -30, pitch: 20.04, zoom: 1.5 }, size: 320 }),
+    ["model", "render", "rig.fbx", "-o", "o.png", "-json", "-view", "330:20", "-zoom", "1.5", "-size", "320"],
+  );
+  assert.deepEqual(lib.bladeModelArgs("rig.fbx", "o.png", opts, { orbit: { yaw: 45, pitch: 35, zoom: 1 } }).slice(6), ["-view", "45:35", "-size", "512"]);
+});
+
+test("normalizeOrbit keeps the camera in blade's range", () => {
+  assert.deepEqual(lib.normalizeOrbit({ yaw: 725.06, pitch: 120, zoom: 50 }), { yaw: 5.1, pitch: 89, zoom: 20 });
+  assert.deepEqual(lib.normalizeOrbit({ yaw: -0.01, pitch: -95, zoom: 0 }), { yaw: 0, pitch: -89, zoom: 0.2 });
+  assert.deepEqual(lib.normalizeOrbit({ yaw: NaN, pitch: NaN, zoom: NaN }), { yaw: 45, pitch: 35, zoom: 1 });
 });

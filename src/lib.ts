@@ -1,6 +1,7 @@
 // Pure helpers with no dependency on the VS Code API, so they can be unit tested with `node --test`.
 
 import { parse as parseToml } from "smol-toml";
+import * as path from "path";
 
 // ---------- chainlink check ----------
 
@@ -704,6 +705,98 @@ export function isStoryFile(file: string): boolean {
   return /\.story\.luau?$/i.test(file);
 }
 
+/**
+ * The module paths a Luau file requires with `use "…"`: `./x`, `../x` and `/folder/x`, not
+ * services or packages. Comments are skipped.
+ */
+export function usedModulePaths(source: string): string[] {
+  const code = source.replace(/--\[(=*)\[[\s\S]*?\]\1\]/g, "").replace(/--[^\n]*/g, "");
+  const out = new Set<string>();
+  for (const m of code.matchAll(/\buse\s*\(?\s*(["'])([^"'\n]+)\1/g)) {
+    if (/^\.{1,2}\/|^\//.test(m[2])) {
+      out.add(m[2]);
+    }
+  }
+  return [...out];
+}
+
+/**
+ * The file a `use "…"` module path names, or undefined when there is none: `./` and `../` are
+ * relative to the file's folder, `/a/b` is ReplicatedStorage.a.b (the root synced there).
+ */
+export function resolveUsePath(
+  spec: string,
+  fromFile: string,
+  projectRoot: string,
+  roots: RootMapping[],
+  isFile: (p: string) => boolean,
+): string | undefined {
+  let base: string;
+  if (spec.startsWith(".")) {
+    base = path.resolve(path.dirname(fromFile), spec);
+  } else {
+    const [top, ...rest] = spec.split("/").filter(Boolean);
+    const root = roots.find((r) => r.target === `ReplicatedStorage.${top}`);
+    if (!root || rest.length === 0) {
+      return undefined;
+    }
+    base = path.join(projectRoot, root.dir, ...rest);
+  }
+  return [`${base}.luau`, `${base}.lua`, path.join(base, "init.luau"), path.join(base, "init.lua")].find(isFile);
+}
+
+/** A story that draws a module, and the chain of modules from the story to it. */
+export interface StoryUse {
+  story: string;
+  via: string[]; // modules between the story and the module, story side first
+}
+
+/**
+ * For every module the stories reach through `use`, the stories that draw it, best first: a
+ * story named after the module (App.results.story for Results), then the most direct, then the
+ * plainest name (App.story before App.long.story).
+ */
+export function storiesByModule(stories: string[], deps: (file: string) => string[]): Map<string, StoryUse[]> {
+  const found = new Map<string, (StoryUse & { depth: number })[]>();
+  for (const story of stories) {
+    const parent = new Map<string, string>([[story, ""]]);
+    const queue = [story];
+    while (queue.length > 0) {
+      const file = queue.shift()!;
+      for (const dep of deps(file)) {
+        if (parent.has(dep)) {
+          continue;
+        }
+        parent.set(dep, file);
+        queue.push(dep);
+        const via: string[] = [];
+        for (let p = file; p !== story; p = parent.get(p)!) {
+          via.unshift(p);
+        }
+        const list = found.get(dep) ?? [];
+        list.push({ story, via, depth: via.length });
+        found.set(dep, list);
+      }
+    }
+  }
+  const out = new Map<string, StoryUse[]>();
+  for (const [module, uses] of found) {
+    if (isStoryFile(module)) {
+      continue;
+    }
+    const name = path.basename(module).replace(/\.luau?$/i, "").replace(/^init$/i, path.basename(path.dirname(module))).toLowerCase();
+    const parts = (story: string) => path.basename(story).toLowerCase().split(".").slice(0, -2);
+    const rank = (u: StoryUse & { depth: number }) => [parts(u.story).includes(name) ? 0 : 1, u.depth, parts(u.story).length];
+    uses.sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      return ra[0] - rb[0] || ra[1] - rb[1] || ra[2] - rb[2] || a.story.localeCompare(b.story);
+    });
+    out.set(module, uses.map(({ story, via }) => ({ story, via })));
+  }
+  return out;
+}
+
 export const bladeDevices = ["desktop", "laptop", "tablet", "phone", "console"] as const;
 export const bladeModelViews = ["front", "back", "left", "right", "top", "bottom", "iso"] as const;
 export const bladeShadings = ["lit", "color", "normal", "metalness", "roughness", "emissive", "uv"] as const;
@@ -740,11 +833,40 @@ export function bladeUiArgs(input: string, out: string, opts: BladeUiOptions): s
   return args;
 }
 
-/** Arguments for `blade model render`. */
-export function bladeModelArgs(input: string, out: string, opts: BladeModelOptions): string[] {
+/** A camera turned around the model by dragging: blade's YAW:PITCH view, and its zoom. */
+export interface BladeOrbit {
+  yaw: number; // degrees; 0 looks at the front (-Z), 90 at the right (+X)
+  pitch: number; // degrees, -90 to 90; 90 looks straight down
+  zoom: number; // 2 shows half as much
+}
+
+/** Where a model preview's camera starts and resets to: blade's iso view. */
+export const bladeHomeOrbit: BladeOrbit = { yaw: 45, pitch: 35, zoom: 1 };
+
+/** Keeps an orbit in the range blade takes: yaw in [0, 360), pitch in [-89, 89], zoom in [0.2, 20]. */
+export function normalizeOrbit(o: BladeOrbit): BladeOrbit {
+  const round = (n: number, step: number) => Math.round(n / step) * step;
+  const finite = (n: number, fallback: number) => (Number.isFinite(n) ? n : fallback);
+  const yaw = round(((finite(o.yaw, 45) % 360) + 360) % 360, 0.1) % 360;
+  const pitch = round(Math.min(89, Math.max(-89, finite(o.pitch, 35))), 0.1);
+  const zoom = round(Math.min(20, Math.max(0.2, finite(o.zoom, 1))), 0.01);
+  return { yaw: +yaw.toFixed(1), pitch: +pitch.toFixed(1), zoom: +zoom.toFixed(2) };
+}
+
+/**
+ * Arguments for `blade model render`. With an orbit, one view from that camera replaces the
+ * chosen views; `size` overrides the options' size (small frames while dragging).
+ */
+export function bladeModelArgs(input: string, out: string, opts: BladeModelOptions, camera: { orbit?: BladeOrbit; size?: number } = {}): string[] {
   const args = ["model", "render", input, "-o", out, "-json"];
   const views = opts.views.filter((v) => (bladeModelViews as readonly string[]).includes(v));
-  if (views.length > 0) {
+  if (camera.orbit) {
+    const o = normalizeOrbit(camera.orbit);
+    args.push("-view", `${o.yaw}:${o.pitch}`);
+    if (o.zoom !== 1) {
+      args.push("-zoom", String(o.zoom));
+    }
+  } else if (views.length > 0) {
     args.push("-view", views.join(","));
   }
   if (opts.shading && opts.shading !== "lit" && (bladeShadings as readonly string[]).includes(opts.shading)) {
@@ -753,8 +875,9 @@ export function bladeModelArgs(input: string, out: string, opts: BladeModelOptio
   if (opts.wire) {
     args.push("-wire");
   }
-  if (opts.size > 0) {
-    args.push("-size", String(Math.round(opts.size)));
+  const size = camera.size ?? opts.size;
+  if (size > 0) {
+    args.push("-size", String(Math.round(size)));
   }
   return args;
 }

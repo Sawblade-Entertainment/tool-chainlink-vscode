@@ -441,14 +441,14 @@
       "editor/title": [
         {
           "command": "chainlink.blade.preview",
-          "when": "chainlink.bladeAvailable && (resourceExtname == .rbxmx || resourceExtname == .fbx || resourceFilename =~ /\\.story\\.luau?$/) && activeCustomEditorId != chainlink.bladeModel && activeCustomEditorId != chainlink.bladeUi",
+          "when": "chainlink.bladeAvailable && (resourceExtname == .rbxmx || resourceExtname == .fbx || resourceFilename =~ /\\.story\\.luau?$/ || resourcePath in chainlink.bladeStoryModules) && activeCustomEditorId != chainlink.bladeModel && activeCustomEditorId != chainlink.bladeUi",
           "group": "navigation"
         }
       ],
       "explorer/context": [
         {
           "command": "chainlink.blade.preview",
-          "when": "chainlink.bladeAvailable && (resourceExtname == .rbxmx || resourceExtname == .fbx || resourceFilename =~ /\\.story\\.luau?$/)",
+          "when": "chainlink.bladeAvailable && (resourceExtname == .rbxmx || resourceExtname == .fbx || resourceFilename =~ /\\.story\\.luau?$/ || resourcePath in chainlink.bladeStoryModules)",
           "group": "navigation@9"
         }
       ]

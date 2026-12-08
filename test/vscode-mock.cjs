@@ -11,6 +11,7 @@ const CompletionItemKind = new Proxy({}, { get: (_, k) => k });
 module.exports = {
   Position, Range, SnippetString, MarkdownString, CompletionItem, CompletionList, Uri, CompletionItemKind,
   languages: { registerCompletionItemProvider: () => ({ dispose() {} }) },
+  window: { createOutputChannel: () => ({ append() {}, appendLine() {}, show() {}, dispose() {} }) },
   /** A TextDocument over a string. */
   makeDocument(file, text) {
     const lines = text.split("\n");
