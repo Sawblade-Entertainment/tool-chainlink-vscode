@@ -11,12 +11,17 @@ import {
   BladeModelSummary,
   BladePreviewKind,
   BladeUiOptions,
+  bladeAnimationFps,
+  bladeAnimationLengths,
+  bladeAnimationPlan,
   bladeDevices,
   bladeKindOf,
   bladeModelArgs,
   bladeHomeOrbit,
   bladeShadings,
   bladeUiArgs,
+  bladeUiFrameArgs,
+  dedupeTimedWarnings,
   findOnPath,
   isStoryFile,
   parseChainToml,
@@ -89,9 +94,10 @@ function runBlade(args: string[], cwd: string, track: (child: cp.ChildProcess) =
     child.on("error", (err: NodeJS.ErrnoException) =>
       reject(err.code === "ENOENT" ? new BladeNotFoundError(`Could not run "${bin}".`) : err),
     );
-    child.on("close", (code) => {
-      // Renders run on every drag step and their warnings show in the preview: log failures only.
-      if (code !== 0) {
+    child.on("close", (code, signal) => {
+      // Renders run on every drag step and their warnings show in the preview: log failures only,
+      // not runs that were stopped because a newer render replaced them.
+      if (code !== 0 && !signal) {
         output.appendLine(`> blade ${args.join(" ")}`);
         const text = stripAnsi(stderr).trim();
         if (text) {
@@ -104,10 +110,32 @@ function runBlade(args: string[], cwd: string, track: (child: cp.ChildProcess) =
   });
 }
 
-const defaultUi: BladeUiOptions = { devices: [], boxes: false, time: "" };
+const defaultUi: BladeUiOptions = { devices: [], boxes: false, time: "", length: 2 };
 const defaultModel: BladeModelOptions = { views: [], shading: "lit", wire: false, size: 512 };
 /** Pixels across the frames drawn while dragging. blade's time is mostly startup, so this mainly saves on copying. */
 const draftSize = 320;
+/** blade runs at once while rendering an animation's frames: each draws on one core. */
+const frameWorkers = Math.max(1, Math.min(os.cpus().length - 1, 6));
+
+/** Runs work on items, at most limit at a time; stops starting new ones after one throws. */
+async function eachLimited<T>(items: T[], limit: number, work: (item: T, index: number) => Promise<void>): Promise<void> {
+  let next = 0;
+  let failed: unknown;
+  const worker = async () => {
+    while (failed === undefined && next < items.length) {
+      const i = next++;
+      try {
+        await work(items[i], i);
+      } catch (err) {
+        failed ??= err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failed !== undefined) {
+    throw failed;
+  }
+}
 
 /**
  * Previews GUIs (.rbxmx files and Vide stories) with `blade ui render` and models (.fbx) with
@@ -358,13 +386,19 @@ type FromWebview =
   | { type: "refresh" }
   | { type: "options"; options: BladeUiOptions | BladeModelOptions }
   | { type: "orbit"; orbit: BladeOrbit | null; draft: boolean } // null: back to the start
+  | { type: "play"; on: boolean } // a story's animation, or back to the still
   | { type: "action"; id: "install" | "addTool" | "settings" | "output" | "openDefault" };
 
 /** One preview: a webview showing blade's render of a file, redrawn when the file changes. */
 class Preview implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private options: BladeUiOptions | BladeModelOptions;
-  private child: cp.ChildProcess | undefined;
+  private readonly children = new Set<cp.ChildProcess>();
+  /** Play the story's animation: render its frames instead of a still. */
+  private playing = false;
+  /** Counts renders, so the frames of one that was overtaken are dropped. */
+  private generation = 0;
+  private renderingFrames = false;
   private running = false;
   private again = false;
   private timer: NodeJS.Timeout | undefined;
@@ -428,10 +462,15 @@ class Preview implements vscode.Disposable {
   private async onMessage(m: FromWebview): Promise<void> {
     switch (m.type) {
       case "ready":
+        this.playing = false;
         this.post({ type: "init", options: this.options, file: vscode.workspace.asRelativePath(this.uri) });
         this.refresh();
         break;
       case "refresh":
+        this.refresh();
+        break;
+      case "play":
+        this.playing = m.on && this.kind === "ui" && isStoryFile(this.uri.fsPath);
         this.refresh();
         break;
       case "options":
@@ -481,6 +520,10 @@ class Preview implements vscode.Disposable {
     }
     if (this.running) {
       this.again = true;
+      // Frames take seconds to render: stop them rather than finish frames nobody will see.
+      if (this.renderingFrames) {
+        this.stop();
+      }
       return;
     }
     void this.render();
@@ -500,15 +543,38 @@ class Preview implements vscode.Disposable {
     }
   }
 
+  /** Kills the blade runs in flight; their results are dropped. */
+  private stop(): void {
+    this.generation++;
+    for (const c of this.children) {
+      c.kill();
+    }
+  }
+
+  private track = (c: cp.ChildProcess): void => {
+    this.children.add(c);
+    c.on("close", () => this.children.delete(c));
+  };
+
   private async renderOnce(): Promise<void> {
     if (!bladeInstalled()) {
       this.showMissing();
       return;
     }
+    if (this.playing) {
+      this.renderingFrames = true;
+      try {
+        await this.renderFrames();
+      } finally {
+        this.renderingFrames = false;
+      }
+      return;
+    }
+    const gen = ++this.generation;
     const cwd = this.projectRoot();
     const input = this.uri.fsPath;
     fs.mkdirSync(path.dirname(this.out), { recursive: true });
-    const track = (c: cp.ChildProcess) => (this.child = c);
+    const track = this.track;
     const orbit = this.kind === "model" ? this.orbit : undefined;
     const draft = this.draft;
     const args =
@@ -522,7 +588,7 @@ class Preview implements vscode.Disposable {
         runBlade(args, cwd, track),
         needInfo ? runBlade(["model", "info", input, "-json"], cwd, () => undefined) : Promise.resolve(undefined),
       ]);
-      if (this.disposed) {
+      if (this.disposed || gen !== this.generation) {
         return;
       }
       const render = parseBladeRender(res.stdout, res.stderr);
@@ -547,17 +613,88 @@ class Preview implements vscode.Disposable {
         draft,
       });
     } catch (err) {
-      if (this.disposed) {
-        return;
+      if (!this.disposed && gen === this.generation) {
+        this.showError(err);
       }
-      if (err instanceof BladeNotFoundError) {
-        this.showMissing();
-        return;
-      }
-      const message = err instanceof Error ? err.message : String(err);
-      // Not fatal: the last image stays, and the error shows in the error count.
-      this.post({ type: "error", message, fatal: false, actions: [{ id: "output", label: "Show Output" }] });
     }
+  }
+
+  private showError(err: unknown): void {
+    if (err instanceof BladeNotFoundError) {
+      this.showMissing();
+      return;
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    // Not fatal: the last image stays, and the error shows in the error count.
+    this.post({ type: "error", message, fatal: false, actions: [{ id: "output", label: "Show Output" }] });
+  }
+
+  /**
+   * Renders the frames of the story's animation, from when it mounts to the chosen length, in
+   * runs of blade spread over the cores. Each run's frames go to the webview as they finish, and
+   * the webview plays them once all are in.
+   */
+  private async renderFrames(): Promise<void> {
+    const gen = ++this.generation;
+    const options = this.options as BladeUiOptions;
+    const length = (bladeAnimationLengths as readonly number[]).includes(options.length) ? options.length : defaultUi.length;
+    const plan = bladeAnimationPlan(options.devices, length, { workers: frameWorkers });
+    const cwd = this.projectRoot();
+    const input = this.uri.fsPath;
+    const base = this.out.replace(/\.png$/, "");
+    fs.mkdirSync(path.dirname(this.out), { recursive: true });
+    this.post({
+      type: "frames",
+      gen,
+      length,
+      fps: bladeAnimationFps,
+      times: plan.times,
+      devices: [...new Set(plan.tasks.map((t) => t.device))],
+      total: plan.tasks.reduce((n, t) => n + t.times.length, 0),
+    });
+    const warnings: string[][] = [];
+    const started = Date.now();
+    try {
+      await eachLimited(plan.tasks, frameWorkers, async (task, i) => {
+        if (gen !== this.generation || this.disposed) {
+          return;
+        }
+        const out = `${base}-${i}.png`;
+        const res = await runBlade(bladeUiFrameArgs(input, out, options, task), cwd, this.track);
+        if (gen !== this.generation || this.disposed) {
+          fs.rm(out, { force: true }, () => undefined);
+          return;
+        }
+        const render = parseBladeRender(res.stdout, res.stderr);
+        const image = fs.readFileSync(render.output).toString("base64");
+        fs.rm(render.output, { force: true }, () => undefined);
+        if (render.panels.length !== task.times.length) {
+          throw new Error(`blade drew ${render.panels.length} frames of ${task.times.length}`);
+        }
+        warnings[i] = render.warnings;
+        this.post({
+          type: "chunk",
+          gen,
+          device: task.device,
+          start: plan.times.indexOf(task.times[0]),
+          image: `data:image/png;base64,${image}`,
+          rects: render.panels.map((p) => p.rect),
+        });
+      });
+    } catch (err) {
+      if (!this.disposed && gen === this.generation) {
+        this.stop(); // the other runs' frames would leave gaps
+        this.showError(err);
+      }
+      return;
+    }
+    if (this.disposed || gen !== this.generation) {
+      return;
+    }
+    // Earliest first, so each warning is said with the first time it happens.
+    const timed = warnings.flat().map((w, i) => ({ w, i, at: Number(/^at (\d+(?:\.\d+)?)s: /.exec(w)?.[1] ?? -1) }));
+    timed.sort((a, b) => a.at - b.at || a.i - b.i);
+    this.post({ type: "framesDone", gen, warnings: dedupeTimedWarnings(timed.map((t) => t.w)), seconds: (Date.now() - started) / 1000 });
   }
 
   private showMissing(): void {
@@ -597,7 +734,7 @@ class Preview implements vscode.Disposable {
   dispose(): void {
     this.disposed = true;
     clearTimeout(this.timer);
-    this.child?.kill();
+    this.stop();
     vscode.Disposable.from(...this.disposables).dispose();
   }
 }
@@ -621,6 +758,8 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
     warning: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7.13 1.5a1 1 0 0 1 1.74 0l6.5 11.5A1 1 0 0 1 14.5 14.5h-13a1 1 0 0 1-.87-1.5l6.5-11.5ZM8 5a.75.75 0 0 0-.75.75v3.5a.75.75 0 0 0 1.5 0v-3.5A.75.75 0 0 0 8 5Zm0 7.25a.9.9 0 1 0 0-1.8.9.9 0 0 0 0 1.8Z"/></svg>`,
     error: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm2.47 3.47L8 6.94 5.53 4.47 4.47 5.53 6.94 8l-2.47 2.47 1.06 1.06L8 9.06l2.47 2.47 1.06-1.06L9.06 8l2.47-2.47-1.06-1.06Z"/></svg>`,
     refresh: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.45 5.17A6 6 0 1 0 14 8h-1.5a4.5 4.5 0 1 1-.9-2.7L9.5 5.3V6.8h5V1.8H13v3.37Z"/></svg>`,
+    play: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11a.5.5 0 0 0 .76.43l9-5.5a.5.5 0 0 0 0-.86l-9-5.5A.5.5 0 0 0 4 2.5Z"/></svg>`,
+    pause: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h3v12H4V2Zm5 0h3v12H9V2Z"/></svg>`,
     reset: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 1h4.5v1.5h-3v3H1V1Zm9.5 0H15v4.5h-1.5v-3h-3V1ZM1 10.5h1.5v3h3V15H1v-4.5Zm12.5 0H15V15h-4.5v-1.5h3v-3ZM8 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z"/></svg>`,
   };
   const toggle = (id: string, label: string, title: string) => `<button class="toggle" id="${id}" aria-pressed="false" title="${title}">${label}</button>`;
@@ -630,7 +769,14 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
            ${bladeDevices.map((d) => `<button class="toggle" data-device="${d}" aria-pressed="false">${d[0].toUpperCase() + d.slice(1)}</button>`).join("")}
          </div>
          ${toggle("boxes", "Outlines", "Outline every element and label it with its name")}
-         ${story ? `<label class="field" title="Seconds after the story mounts; several (0, 0.1, 0.2) make a filmstrip">Time <input type="text" id="time" placeholder="settled" spellcheck="false"></label>` : ""}`
+         ${
+           story
+             ? `<label class="field" title="Seconds after the story mounts; several (0, 0.1, 0.2) make a filmstrip">Time <input type="text" id="time" placeholder="settled" spellcheck="false"></label>
+         <span class="sep"></span>
+         <button class="toggle with-icon" id="play" aria-pressed="false" title="Play the story's animation from when it mounts">${icon.play}<span>Play</span></button>
+         <select id="length" title="Seconds of animation to play">${bladeAnimationLengths.map((n) => `<option value="${n}">${n}s</option>`).join("")}</select>`
+             : ""
+         }`
       : `<label class="field">Shading <select id="shading">${bladeShadings.map((s) => `<option value="${s}">${s[0].toUpperCase() + s.slice(1)}</option>`).join("")}</select></label>
          ${toggle("wire", "Wireframe", "Draw polygon edges")}
          <button class="icon" id="reset" title="Reset the camera (or double-click the model)">${icon.reset}</button>`;
@@ -669,6 +815,8 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
   select, input[type=text] { height: 24px; font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
     border: 1px solid var(--vscode-input-border, var(--border)); border-radius: 2px; padding: 0 4px; }
   input[type=text] { width: 9ch; }
+  .with-icon { display: inline-flex; align-items: center; gap: 4px; padding-left: 6px; }
+  .with-icon svg { width: 12px; height: 12px; }
   .icon { width: 26px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
   .count { height: 24px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; font-variant-numeric: tabular-nums; }
   .count:disabled { opacity: .45; cursor: default; }
@@ -718,6 +866,18 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
   .secondary { background: var(--vscode-button-secondaryBackground, rgba(128,128,128,.2)); color: var(--vscode-button-secondaryForeground, inherit); padding: 4px 12px; }
   .secondary:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,.3)); }
 
+  /* An animation's frames, and the controls that play them */
+  #player { display: none; position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+  body.playing #player { display: block; }
+  body.playing #image { display: none !important; }
+  #transport { display: none; flex: 1 1 auto; min-width: 0; align-items: center; gap: 8px; }
+  body.playing #transport { display: flex; }
+  body.playing #stats { display: none; }
+  #transport .icon { width: 20px; height: 20px; color: var(--vscode-foreground); }
+  #transport svg { width: 12px; height: 12px; }
+  #scrub { flex: 1 1 auto; min-width: 60px; height: 14px; margin: 0; accent-color: var(--vscode-progressBar-background, #0e70c0); }
+  #clock { font-variant-numeric: tabular-nums; min-width: 9ch; text-align: right; }
+
   /* Footer */
   footer { flex: none; height: var(--foot); display: flex; align-items: center; gap: 12px; padding: 0 12px; border-top: 1px solid var(--border);
     color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; }
@@ -742,14 +902,19 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
 </header>
 <main id="stage">
   <img id="image" alt="blade render">
+  <canvas id="player" aria-label="The story's animation"></canvas>
   <div id="message"><div id="messageText"></div><div class="actions" id="messageActions"></div></div>
   <div id="hint"></div>
 </main>
-<footer><span id="stats"></span><span id="meta"></span></footer>
+<footer>
+  <span id="stats"></span>
+  <div id="transport"><button class="icon" id="pause" title="Pause (Space)">${icon.pause}</button><input type="range" id="scrub" min="0" max="0" value="0" step="1" aria-label="Frame"><span id="clock"></span></div>
+  <span id="meta"></span>
+</footer>
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
   const kind = ${JSON.stringify(kind)};
-  const icons = ${JSON.stringify({ warning: icon.warning, error: icon.error })};
+  const icons = ${JSON.stringify({ warning: icon.warning, error: icon.error, play: icon.play, pause: icon.pause })};
   const home = ${JSON.stringify(bladeHomeOrbit)};
   const defaultDevices = ["desktop", "tablet", "phone"];
   const $ = (id) => document.getElementById(id);
@@ -762,7 +927,7 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
   function readOptions() {
     if (kind === "ui") {
       const devices = [...document.querySelectorAll("[data-device]")].filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.dataset.device);
-      return { devices, boxes: pressed($("boxes")), time: $("time") ? $("time").value.trim() : "" };
+      return { devices, boxes: pressed($("boxes")), time: $("time") ? $("time").value.trim() : "", length: $("length") ? Number($("length").value) : options.length };
     }
     return { ...options, shading: $("shading").value, wire: pressed($("wire")) };
   }
@@ -772,6 +937,7 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
       document.querySelectorAll("[data-device]").forEach((b) => press(b, on.includes(b.dataset.device)));
       press($("boxes"), o.boxes);
       if ($("time")) $("time").value = o.time;
+      if ($("length")) $("length").value = String(o.length);
     } else {
       $("shading").value = o.shading;
       press($("wire"), o.wire);
@@ -781,7 +947,7 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
   const press = (b, on) => b.setAttribute("aria-pressed", on ? "true" : "false");
   const changed = () => { options = readOptions(); vscode.postMessage({ type: "options", options }); };
 
-  document.querySelectorAll("button.toggle").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("button.toggle:not(#play)").forEach((b) => b.addEventListener("click", () => {
     // Keep at least one device.
     if (b.dataset.device && pressed(b) && document.querySelectorAll('[data-device][aria-pressed="true"]').length === 1) return;
     press(b, !pressed(b));
@@ -789,6 +955,7 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
   }));
   if ($("shading")) $("shading").addEventListener("change", changed);
   if ($("time")) $("time").addEventListener("change", changed);
+  if ($("length")) $("length").addEventListener("change", changed);
   $("refresh").addEventListener("click", () => vscode.postMessage({ type: "refresh" }));
 
   // ---- Warning and error counts, and their popup ----
@@ -871,6 +1038,7 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
       img.style.display = "block";
       img.classList.remove("stale");
       hasImage = true;
+      if (player) return; // a still that finished as the animation started: keep the frames' counts
       const info = m.info;
       problems = {
         warning: [...(info ? info.warnings : []), ...m.warnings],
@@ -885,9 +1053,15 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
         $("stats").textContent = kind === "ui" ? "Click the image to switch between fit and actual size" : "";
       }
       $("meta").textContent = (m.renderer ? m.renderer + "  ·  " : "") + m.width + " × " + m.height;
+    } else if (m.type === "frames") {
+      startFrames(m);
+    } else if (m.type === "chunk") {
+      addFrames(m);
+    } else if (m.type === "framesDone") {
+      framesDone(m);
     } else if (m.type === "error") {
       $("progress").classList.remove("on");
-      if (m.fatal || !hasImage) {
+      if (m.fatal || (!hasImage && !(player && player.loaded > 0))) {
         problems = { warning: [], error: [], actions: [] };
         setCounts();
         showMessage(m.message, m.actions);
@@ -910,6 +1084,200 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
       $("stage").classList.toggle("actual", img.classList.contains("actual"));
     });
   }
+
+  // ---- Stories: play the animation ----
+  // blade renders the frames in runs; each run's image holds several frames, whose rects say where.
+  // A new render (the file was saved, an option changed) keeps showing the last one's frames until
+  // its own arrive.
+  let player = null;
+  let playing = false;
+  let clock = 0; // seconds into the animation
+  let last = 0;
+  const hold = 0.6; // seconds the last frame stays before it loops
+  const canvas = $("player");
+  const ctx = canvas.getContext("2d");
+
+  function setPlayMode(on) {
+    press($("play"), on);
+    $("play").title = on ? "Back to the still preview" : "Play the story's animation from when it mounts";
+    document.body.classList.toggle("playing", on);
+    if ($("time")) $("time").disabled = on;
+    if (!on) {
+      player = null;
+      pause();
+      if (hasImage) $("message").style.display = "none";
+    }
+    vscode.postMessage({ type: "play", on });
+  }
+  if ($("play")) $("play").addEventListener("click", () => setPlayMode(!pressed($("play"))));
+
+  function startFrames(m) {
+    const prev = player;
+    const frames = {};
+    for (const d of m.devices) frames[d] = new Array(m.times.length);
+    player = { gen: m.gen, times: m.times, fps: m.fps, length: m.length, devices: m.devices, frames, prev, loaded: 0, total: m.total, done: false };
+    $("progress").classList.add("on");
+    $("scrub").max = String(m.times.length - 1);
+    if (!prev) {
+      clock = 0;
+      pause();
+    }
+    showProgress();
+    draw();
+  }
+  function addFrames(m) {
+    if (!player || m.gen !== player.gen) return;
+    const p = player;
+    const image = new Image();
+    image.onload = () => {
+      if (player !== p) return;
+      m.rects.forEach((rect, j) => { p.frames[m.device][m.start + j] = { image, rect }; });
+      p.loaded += m.rects.length;
+      if (p.loaded === p.total) p.prev = null; // nothing of the last render is shown any more
+      $("message").style.display = "none";
+      showProgress();
+      draw();
+    };
+    image.src = m.image;
+  }
+  function framesDone(m) {
+    if (!player || m.gen !== player.gen) return;
+    player.done = true;
+    player.seconds = m.seconds;
+    $("progress").classList.remove("on");
+    img.classList.remove("stale");
+    problems = { warning: m.warnings, error: [], actions: [] };
+    setCounts();
+    showProgress();
+    if (!playing) play();
+  }
+  function showProgress() {
+    if (!player) return;
+    $("meta").textContent = player.done
+      ? player.times.length + " frames at " + player.fps + " fps  ·  rendered in " + player.seconds.toFixed(1) + "s"
+      : "Rendering frames: " + player.loaded + " of " + player.total;
+  }
+
+  const frameAt = (t) => player ? Math.max(0, Math.min(player.times.length - 1, Math.floor(t * player.fps + 1e-6))) : 0;
+  // The frame of device d at index i: this render's, else the last render's while this one comes in.
+  function frame(d, i) {
+    const f = player.frames[d] && player.frames[d][i];
+    if (f) return f;
+    const prev = player.prev;
+    return prev && prev.frames[d] ? prev.frames[d][Math.min(i, prev.times.length - 1)] : undefined;
+  }
+
+  function play() {
+    if (!player) return;
+    if (clock >= player.length + hold - 1e-6) clock = 0;
+    playing = true;
+    $("pause").innerHTML = icons.pause;
+    $("pause").title = "Pause (Space)";
+    last = performance.now();
+    requestAnimationFrame(tick);
+  }
+  function pause() {
+    playing = false;
+    $("pause").innerHTML = icons.play;
+    $("pause").title = "Play (Space)";
+  }
+  function tick(now) {
+    if (!playing || !player) return;
+    // rAF's time can be a little before play() read the clock; a hidden tab doesn't skip ahead.
+    clock += Math.max(0, Math.min(0.1, (now - last) / 1000));
+    last = now;
+    if (clock >= player.length + hold) clock = 0;
+    draw();
+    requestAnimationFrame(tick);
+  }
+  function seek(i) {
+    if (!player) return;
+    pause();
+    clock = Math.max(0, Math.min(player.times.length - 1, i)) / player.fps;
+    draw();
+  }
+  $("pause").addEventListener("click", () => (playing ? pause() : play()));
+  $("scrub").addEventListener("input", () => seek(Number($("scrub").value)));
+  canvas.addEventListener("click", () => (playing ? pause() : play()));
+  document.addEventListener("keydown", (e) => {
+    if (!player || e.target instanceof HTMLInputElement && e.target.type === "text" || e.target instanceof HTMLSelectElement) return;
+    if (e.key === " ") { e.preventDefault(); playing ? pause() : play(); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); seek(frameAt(clock) - 1); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); seek(frameAt(clock) + 1); }
+    else if (e.key === "Home") { e.preventDefault(); seek(0); }
+    else if (e.key === "End") { e.preventDefault(); seek(player.times.length - 1); }
+  });
+
+  // Rows of screens, all the same height, as tall as fits: like blade's own sheets.
+  function layout(aspects, W, H, gap, label, maxH) {
+    const pack = (h) => {
+      const rows = [];
+      let row = null;
+      aspects.forEach((a, i) => {
+        const w = a * h;
+        if (!row || row.width + gap + w > W) { row = { items: [], width: -gap }; rows.push(row); }
+        row.items.push({ i, w });
+        row.width += gap + w;
+      });
+      return rows;
+    };
+    let lo = 8, hi = Math.max(8, Math.min(H, maxH));
+    for (let k = 0; k < 24; k++) {
+      const h = (lo + hi) / 2;
+      const rows = pack(h);
+      const fits = rows.every((r) => r.width <= W) && rows.length * (h + label) + (rows.length - 1) * gap <= H;
+      if (fits) lo = h; else hi = h;
+    }
+    const h = lo;
+    const rows = pack(h);
+    const total = rows.length * (h + label) + (rows.length - 1) * gap;
+    const out = [];
+    rows.forEach((r, k) => {
+      let x = (W - r.width) / 2;
+      const y = (H - total) / 2 + k * (h + label + gap) + label;
+      for (const it of r.items) { out[it.i] = { x, y, w: it.w, h }; x += it.w + gap; }
+    });
+    return out;
+  }
+
+  function draw() {
+    if (!player) return;
+    const dpr = window.devicePixelRatio || 1;
+    const W = canvas.clientWidth, H = canvas.clientHeight;
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const i = frameAt(clock);
+    const shown = player.devices.map((d) => frame(d, i) || frame(d, 0));
+    const aspects = shown.map((f, k) => f ? f.rect[2] / f.rect[3] : 16 / 9);
+    // Up to a little larger than blade drew them: any more only blurs.
+    const naturalH = Math.max(...shown.map((f) => (f ? f.rect[3] * 1.5 : 0))) || H;
+    const style = getComputedStyle(document.body);
+    const pad = 12, label = 18;
+    const boxes = layout(aspects, W - pad * 2, H - pad * 2, 12, label, naturalH);
+    ctx.font = "11px " + style.fontFamily;
+    ctx.textBaseline = "bottom";
+    player.devices.forEach((d, k) => {
+      const b = boxes[k];
+      const x = b.x + pad, y = b.y + pad;
+      ctx.fillStyle = style.getPropertyValue("--vscode-descriptionForeground") || "#888";
+      ctx.fillText(d[0].toUpperCase() + d.slice(1), x, y - 4);
+      const f = frame(d, i);
+      if (f) {
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(f.image, f.rect[0], f.rect[1], f.rect[2], f.rect[3], x, y, b.w, b.h);
+      } else {
+        ctx.strokeStyle = style.getPropertyValue("--vscode-panel-border") || "rgba(128,128,128,.35)";
+        ctx.strokeRect(x + 0.5, y + 0.5, b.w - 1, b.h - 1);
+      }
+    });
+    $("scrub").value = String(i);
+    $("clock").textContent = player.times[i].toFixed(2) + "s / " + player.length.toFixed(2) + "s";
+  }
+  new ResizeObserver(() => draw()).observe($("stage"));
 
   // ---- Models: dragging turns blade's camera, the wheel zooms; each step is a new render ----
   if (kind === "model") {

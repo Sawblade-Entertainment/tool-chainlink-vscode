@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Preview GUIs and models with blade, when it is in the project's `[Tools]` or installed: `.fbx` files open in a `blade model render` preview you rotate by dragging and zoom by scrolling (shading, wireframe, plus size and triangle counts from `blade model info`), and `.rbxmx` GUIs and Vide stories (`*.story.luau`) render with `blade ui render` (a module the stories `use`, such as `Hud.luau`, previews through one of them) on any mix of devices, with element outlines and animation filmstrips. Warning and error counts in the toolbar open a list of blade's warnings, a model's surface problems and failed renders. Run **ChainLink: Preview with blade** from the editor title, the Explorer or the Command Palette; previews redraw on change. New setting: `chainlink.blade.path`.
+- Preview GUIs and models with blade, when it is in the project's `[Tools]` or installed: `.fbx` files open in a `blade model render` preview you rotate by dragging and zoom by scrolling (shading, wireframe, plus size and triangle counts from `blade model info`), and `.rbxmx` GUIs and Vide stories (`*.story.luau`) render with `blade ui render` (a module the stories `use`, such as `Hud.luau`, previews through one of them) on any mix of devices, with element outlines and animation filmstrips. **Play** runs a story's animation (1–5 seconds at 30 fps, rendered by blade in parallel runs) with pause, a scrubber and frame stepping; it re-renders when the story or its options change. Warning and error counts in the toolbar open a list of blade's warnings, a model's surface problems and failed renders. Run **ChainLink: Preview with blade** from the editor title, the Explorer or the Command Palette; previews redraw on change. New setting: `chainlink.blade.path`.
 
 ## 0.1.1
 

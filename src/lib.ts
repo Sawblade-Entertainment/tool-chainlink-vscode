@@ -805,6 +805,7 @@ export interface BladeUiOptions {
   devices: string[]; // empty means blade's default (desktop, tablet, phone)
   boxes: boolean;
   time: string; // story seconds, comma-separated; empty means settled
+  length: number; // seconds of a story's animation to play
 }
 
 export interface BladeModelOptions {
@@ -812,6 +813,86 @@ export interface BladeModelOptions {
   shading: string;
   wire: boolean;
   size: number;
+}
+
+/** Screen sizes in GUI pixels, as blade lays devices out (blade v0.1.1). */
+export const bladeDeviceSizes: Record<string, [number, number]> = {
+  desktop: [1920, 1080],
+  laptop: [1366, 768],
+  tablet: [1024, 768],
+  phone: [844, 390],
+  console: [1920, 1080],
+};
+
+/** Lengths a story's animation can be played for, in seconds. */
+export const bladeAnimationLengths = [1, 2, 3, 5] as const;
+/** Frames a second in a played animation (blade's clock runs at 60). */
+export const bladeAnimationFps = 30;
+
+export interface BladeFrameTask {
+  device: string;
+  times: number[];
+  scale: number; // image pixels per GUI pixel
+}
+
+/**
+ * How to render length seconds of a story's animation: the frames' times, and blade runs that each
+ * draw some of them on one device. Every device's frames are drawn the same height, as tall as
+ * keeps all frames within pixelBudget (so the webview holds them comfortably) and at most maxHeight.
+ * Each device's frames are split into runs of consecutive times, about two per worker, so runs
+ * can go in parallel.
+ */
+export function bladeAnimationPlan(
+  devices: string[],
+  length: number,
+  opts: { fps?: number; workers?: number; pixelBudget?: number; maxHeight?: number } = {},
+): { times: number[]; height: number; tasks: BladeFrameTask[] } {
+  const fps = opts.fps ?? bladeAnimationFps;
+  const workers = Math.max(1, opts.workers ?? 4);
+  const budget = opts.pixelBudget ?? 32_000_000;
+  const maxHeight = opts.maxHeight ?? 540;
+  const known = devices.filter((d) => (bladeDevices as readonly string[]).includes(d));
+  const list = known.length > 0 ? known : ["desktop", "tablet", "phone"];
+  const count = Math.max(1, Math.round(Math.max(0, length) * fps)) + 1;
+  const times = Array.from({ length: count }, (_, i) => Math.round((i / fps) * 1000) / 1000);
+  const aspects = list.reduce((sum, d) => sum + bladeDeviceSizes[d][0] / bladeDeviceSizes[d][1], 0);
+  const height = Math.max(90, Math.min(maxHeight, Math.floor(Math.sqrt(budget / (count * aspects)))));
+  const runs = Math.max(1, Math.min(count, Math.ceil((workers * 2) / list.length)));
+  const per = Math.ceil(count / runs);
+  const tasks: BladeFrameTask[] = [];
+  for (const device of list) {
+    const scale = Math.round((height / bladeDeviceSizes[device][1]) * 1000) / 1000;
+    for (let i = 0; i < count; i += per) {
+      tasks.push({ device, times: times.slice(i, i + per), scale });
+    }
+  }
+  return { times, height, tasks };
+}
+
+/** Arguments for `blade ui render` that draw a run of an animation's frames on one device. */
+export function bladeUiFrameArgs(input: string, out: string, opts: BladeUiOptions, task: BladeFrameTask): string[] {
+  const args = ["ui", "render", input, "-o", out, "-json", "-device", task.device, "-scale", String(task.scale), "-time", task.times.join(",")];
+  if (opts.boxes) {
+    args.push("-boxes");
+  }
+  return args;
+}
+
+/**
+ * The warnings of an animation's renders, each said once: blade repeats them for every frame
+ * ("at 0.5s: …"), so only the first time a warning appears is kept.
+ */
+export function dedupeTimedWarnings(warnings: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const w of warnings) {
+    const text = w.replace(/^at \d+(\.\d+)?s: /, "");
+    if (!seen.has(text)) {
+      seen.add(text);
+      out.push(w);
+    }
+  }
+  return out;
 }
 
 /** Arguments for `blade ui render`. */
@@ -882,12 +963,19 @@ export function bladeModelArgs(input: string, out: string, opts: BladeModelOptio
   return args;
 }
 
+export interface BladePanel {
+  device?: string;
+  rect: [number, number, number, number]; // x, y, width, height in the image
+  time?: number; // seconds after the story mounted, for a -time render
+}
+
 export interface BladeRender {
   output: string;
   width: number;
   height: number;
   warnings: string[];
   renderer?: string;
+  panels: BladePanel[];
 }
 
 /**
@@ -936,7 +1024,24 @@ export function parseBladeRender(stdout: string, stderr = ""): BladeRender {
     height: Number(raw.height) || 0,
     warnings: Array.isArray(raw.warnings) ? raw.warnings.filter((w: unknown) => typeof w === "string") : [],
     renderer: typeof raw.gpu === "string" ? raw.gpu : typeof raw.renderer === "string" ? raw.renderer : undefined,
+    panels: parsePanels(raw.panels),
   };
+}
+
+function parsePanels(raw: unknown): BladePanel[] {
+  const panels: BladePanel[] = [];
+  for (const p of Array.isArray(raw) ? raw : []) {
+    const rect = p?.rect;
+    if (!Array.isArray(rect) || rect.length !== 4 || !rect.every((n: unknown) => typeof n === "number")) {
+      continue;
+    }
+    panels.push({
+      device: typeof p.device === "string" ? p.device : undefined,
+      rect: rect as [number, number, number, number],
+      time: typeof p.time === "number" ? p.time : undefined,
+    });
+  }
+  return panels;
 }
 
 export interface BladeModelSummary {

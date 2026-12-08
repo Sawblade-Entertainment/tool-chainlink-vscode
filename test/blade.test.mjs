@@ -30,6 +30,8 @@ for (const [kind, story] of [["model", false], ["ui", false], ["ui", true]]) {
     assert.match(html, /id="warnings"/);
     assert.match(html, /id="errors"/);
     assert.equal(html.includes('id="time"'), story);
+    assert.equal(html.includes('id="play"'), story);
+    assert.equal(html.includes('id="length"'), story);
     assert.equal(html.includes('id="reset"'), kind === "model");
   });
 }

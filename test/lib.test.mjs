@@ -304,6 +304,55 @@ test("bladeUiArgs passes devices, boxes and story times", () => {
   assert.ok(!lib.bladeUiArgs("hud.rbxmx", "o.png", { devices: [], boxes: false, time: "1" }).includes("-time"));
 });
 
+test("parseBladeRender reads a filmstrip's panels in time order", () => {
+  const r = lib.parseBladeRender(
+    `{"output":"/t/a.png","width":1736,"height":458,"panels":[{"device":"phone","size":[844,390],"scale":1,"rect":[16,34,844,390],"origin":[0,0],"time":0},{"device":"phone","size":[844,390],"scale":1,"rect":[876,34,844,390],"origin":[0,0],"time":0.03},{"rect":"bogus"}],"warnings":[]}`,
+  );
+  assert.deepEqual(r.panels, [
+    { device: "phone", rect: [16, 34, 844, 390], time: 0 },
+    { device: "phone", rect: [876, 34, 844, 390], time: 0.03 },
+  ]);
+});
+
+test("bladeAnimationPlan splits each device's frames into runs within a pixel budget", () => {
+  const plan = lib.bladeAnimationPlan(["phone", "nope", "desktop"], 2, { fps: 30, workers: 4, pixelBudget: 32_000_000 });
+  assert.equal(plan.times.length, 61);
+  assert.equal(plan.times[0], 0);
+  assert.equal(plan.times[1], 0.033);
+  assert.equal(plan.times.at(-1), 2);
+  // Every frame of every device, once, in order.
+  for (const d of ["phone", "desktop"]) {
+    const times = plan.tasks.filter((t) => t.device === d).flatMap((t) => t.times);
+    assert.deepEqual(times, plan.times);
+  }
+  assert.ok(plan.tasks.length >= 4);
+  // Same height on every device, and within the budget.
+  for (const t of plan.tasks) {
+    const [w, h] = lib.bladeDeviceSizes[t.device];
+    assert.ok(Math.abs(t.scale * h - plan.height) < 1);
+    assert.ok(t.scale * w > 0);
+  }
+  const pixels = plan.tasks.reduce((n, t) => n + t.times.length * (t.scale * lib.bladeDeviceSizes[t.device][0]) * (t.scale * lib.bladeDeviceSizes[t.device][1]), 0);
+  assert.ok(pixels <= 32_000_000 * 1.01, `${pixels} pixels`);
+  // Short animations are capped at blade's sheet height; no devices means blade's default three.
+  assert.equal(lib.bladeAnimationPlan(["phone"], 1, { pixelBudget: 1e12 }).height, 540);
+  assert.deepEqual([...new Set(lib.bladeAnimationPlan([], 1).tasks.map((t) => t.device))], ["desktop", "tablet", "phone"]);
+});
+
+test("bladeUiFrameArgs draws a run of frames on one device", () => {
+  assert.deepEqual(
+    lib.bladeUiFrameArgs("Hud.story.luau", "/t/f.png", { devices: [], boxes: true, time: "1", length: 2 }, { device: "phone", times: [0, 0.033], scale: 0.8 }),
+    ["ui", "render", "Hud.story.luau", "-o", "/t/f.png", "-json", "-device", "phone", "-scale", "0.8", "-time", "0,0.033", "-boxes"],
+  );
+});
+
+test("dedupeTimedWarnings keeps the first time each warning happens", () => {
+  assert.deepEqual(
+    lib.dedupeTimedWarnings(["at 0s: A is off", "at 0s: font missing", "at 0.5s: A is off", "at 0.5s: B spills", "font missing", "at 1s: B spills"]),
+    ["at 0s: A is off", "at 0s: font missing", "at 0.5s: B spills"],
+  );
+});
+
 test("bladeModelArgs passes views, shading, wire and size", () => {
   assert.deepEqual(lib.bladeModelArgs("rig.fbx", "o.png", { views: [], shading: "lit", wire: false, size: 512 }), ["model", "render", "rig.fbx", "-o", "o.png", "-json", "-size", "512"]);
   assert.deepEqual(
@@ -318,7 +367,7 @@ test("parseBladeRender reads a render and its warnings", () => {
     `{"file":"fixtures/auto.rbxmx","output":"/t/ui.png","width":1728,"height":1164,"panels":[],"warnings":["Screen/AutoNeg is off the screen, at 100,450"]}`,
     "warning: Screen/AutoNeg is off the screen, at 100,450\n",
   );
-  assert.deepEqual(ui, { output: "/t/ui.png", width: 1728, height: 1164, warnings: ["Screen/AutoNeg is off the screen, at 100,450"], renderer: undefined });
+  assert.deepEqual(ui, { output: "/t/ui.png", width: 1728, height: 1164, warnings: ["Screen/AutoNeg is off the screen, at 100,450"], renderer: undefined, panels: [] });
   const model = lib.parseBladeRender(`{"output":"/t/m.png","width":770,"height":770,"columns":2,"views":[],"renderer":"gpu","gpu":"Apple M2 (Metal)","warnings":[]}`);
   assert.equal(model.renderer, "Apple M2 (Metal)");
 });
