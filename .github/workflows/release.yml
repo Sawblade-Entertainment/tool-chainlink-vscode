@@ -2,14 +2,29 @@ name: Release
 
 # Push a tag that matches package.json's version to release, e.g.
 #   npm version patch && git push --follow-tags
+# To release without the macOS test job (after `npm test` passes on a Mac), run it on the tag:
+#   gh workflow run release.yml --ref v1.2.3 -f skip_macos=true
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      skip_macos:
+        description: Skip the macOS test job (check on a Mac yourself first). Run on a tag, not a branch.
+        type: boolean
+        default: false
+
+# One release run per tag: a manual run replaces the one the tag push started.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     uses: ./.github/workflows/test.yml
+    with:
+      skip_macos: ${{ inputs.skip_macos == true }}
 
   package:
     name: Package VSIX

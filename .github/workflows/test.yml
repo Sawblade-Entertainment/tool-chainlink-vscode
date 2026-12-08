@@ -5,8 +5,17 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      skip_macos:
+        description: Skip the macOS job (check on a Mac yourself first)
+        type: boolean
+        default: false
   # release.yml runs this before packaging a release.
   workflow_call:
+    inputs:
+      skip_macos:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +28,8 @@ jobs:
       # Report every OS instead of stopping at the first failure.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # skip_macos drops macOS when its runners are backed up; pushes always test all three.
+        os: ${{ fromJSON(inputs.skip_macos && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     defaults:
       run:
         shell: bash
