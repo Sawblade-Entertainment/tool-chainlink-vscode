@@ -677,3 +677,171 @@ export function parseChainlinkVersion(stdout: string): string | undefined {
   const m = /^chainlink\s+(v?\d+\.\d+\.\d+)\s*$/m.exec(stripAnsi(stdout));
   return m?.[1];
 }
+
+// ---------- blade (UI and model previews) ----------
+
+/** True when chain.toml lists blade among its [Tools] (by alias or by repo name). */
+export function projectUsesBlade(chain: Pick<ChainToml, "tools"> | undefined): boolean {
+  return !!chain?.tools.some((t) => t.alias.toLowerCase() === "blade" || t.repo.toLowerCase().split("/")[1] === "blade");
+}
+
+export type BladePreviewKind = "ui" | "model";
+
+/** What blade can preview in a file: a GUI (.rbxmx, a Vide story) or a model (.fbx). */
+export function bladeKindOf(file: string): BladePreviewKind | undefined {
+  const lower = file.toLowerCase();
+  if (lower.endsWith(".fbx")) {
+    return "model";
+  }
+  if (lower.endsWith(".rbxmx") || isStoryFile(lower)) {
+    return "ui";
+  }
+  return undefined;
+}
+
+/** A Vide story: `Name.story.luau` (or `.lua`), which blade runs in Lune. */
+export function isStoryFile(file: string): boolean {
+  return /\.story\.luau?$/i.test(file);
+}
+
+export const bladeDevices = ["desktop", "laptop", "tablet", "phone", "console"] as const;
+export const bladeModelViews = ["front", "back", "left", "right", "top", "bottom", "iso"] as const;
+export const bladeShadings = ["lit", "color", "normal", "metalness", "roughness", "emissive", "uv"] as const;
+
+export interface BladeUiOptions {
+  devices: string[]; // empty means blade's default (desktop, tablet, phone)
+  boxes: boolean;
+  time: string; // story seconds, comma-separated; empty means settled
+}
+
+export interface BladeModelOptions {
+  views: string[]; // empty means blade's default (front, right, top, iso)
+  shading: string;
+  wire: boolean;
+  size: number;
+}
+
+/** Arguments for `blade ui render`. */
+export function bladeUiArgs(input: string, out: string, opts: BladeUiOptions): string[] {
+  const args = ["ui", "render", input, "-o", out, "-json"];
+  const devices = opts.devices.filter((d) => (bladeDevices as readonly string[]).includes(d));
+  if (devices.length > 0) {
+    args.push("-device", devices.join(","));
+  }
+  if (opts.boxes) {
+    args.push("-boxes");
+  }
+  const times = opts.time
+    .split(/[\s,]+/)
+    .filter((t) => /^\d+(\.\d+)?$/.test(t));
+  if (times.length > 0 && isStoryFile(input)) {
+    args.push("-time", times.join(","));
+  }
+  return args;
+}
+
+/** Arguments for `blade model render`. */
+export function bladeModelArgs(input: string, out: string, opts: BladeModelOptions): string[] {
+  const args = ["model", "render", input, "-o", out, "-json"];
+  const views = opts.views.filter((v) => (bladeModelViews as readonly string[]).includes(v));
+  if (views.length > 0) {
+    args.push("-view", views.join(","));
+  }
+  if (opts.shading && opts.shading !== "lit" && (bladeShadings as readonly string[]).includes(opts.shading)) {
+    args.push("-shading", opts.shading);
+  }
+  if (opts.wire) {
+    args.push("-wire");
+  }
+  if (opts.size > 0) {
+    args.push("-size", String(Math.round(opts.size)));
+  }
+  return args;
+}
+
+export interface BladeRender {
+  output: string;
+  width: number;
+  height: number;
+  warnings: string[];
+  renderer?: string;
+}
+
+/**
+ * Parses what a `blade … -json` command printed: its result on stdout, or `{"error": …}` on
+ * stderr, which is thrown with blade's message. Throws when there is no JSON (only usage text).
+ */
+export function parseBladeJson(stdout: string, stderr = ""): Record<string, any> {
+  const json = (text: string): unknown => {
+    // The JSON is the last line that is an object; warnings come before it as plain text.
+    for (const line of text.split(/\r?\n/).reverse()) {
+      const t = line.trim();
+      if (t.startsWith("{")) {
+        try {
+          return JSON.parse(t);
+        } catch {
+          // not JSON after all
+        }
+      }
+    }
+    return undefined;
+  };
+  const raw = json(stdout) ?? json(stderr);
+  if (typeof raw !== "object" || raw === null) {
+    const lines = stripAnsi(stderr + "\n" + stdout)
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/^warning:/i.test(l));
+    throw new Error(lines.at(-1)?.replace(/^error:\s*/i, "") || "blade printed no result");
+  }
+  const obj = raw as Record<string, any>;
+  if (typeof obj.error === "string") {
+    throw new Error(obj.error);
+  }
+  return obj;
+}
+
+/** Parses the JSON result of `blade ui render` or `blade model render`. */
+export function parseBladeRender(stdout: string, stderr = ""): BladeRender {
+  const raw = parseBladeJson(stdout, stderr);
+  if (typeof raw.output !== "string") {
+    throw new Error("blade printed no output file");
+  }
+  return {
+    output: raw.output,
+    width: Number(raw.width) || 0,
+    height: Number(raw.height) || 0,
+    warnings: Array.isArray(raw.warnings) ? raw.warnings.filter((w: unknown) => typeof w === "string") : [],
+    renderer: typeof raw.gpu === "string" ? raw.gpu : typeof raw.renderer === "string" ? raw.renderer : undefined,
+  };
+}
+
+export interface BladeModelSummary {
+  triangles: number;
+  vertices: number;
+  parts: number;
+  size?: [number, number, number];
+  units?: string; // the file's units ("cm" for FBX, studs for specs)
+  problems: string[];
+  warnings: string[];
+}
+
+/** The parts of `blade model info -json` a preview shows: counts, size and surface problems. */
+export function parseBladeModelInfo(stdout: string, stderr = ""): BladeModelSummary {
+  const raw = parseBladeJson(stdout, stderr);
+  const size = raw.bounds?.size;
+  const problems: string[] = [];
+  for (const p of Array.isArray(raw.check?.problems) ? raw.check.problems : []) {
+    const where = p.part ? `${p.part}: ` : "";
+    problems.push(where + (typeof p.note === "string" ? p.note : String(p.kind ?? "problem")));
+  }
+  return {
+    triangles: Number(raw.triangles) || 0,
+    vertices: Number(raw.vertices) || 0,
+    parts: Array.isArray(raw.parts) ? raw.parts.length : Array.isArray(raw.meshes) ? raw.meshes.length : 0,
+    size: Array.isArray(size) && size.length === 3 && size.every((n: unknown) => typeof n === "number") ? (size as [number, number, number]) : undefined,
+    units: typeof raw.units === "string" && raw.units ? raw.units : undefined,
+    problems,
+    warnings: Array.isArray(raw.warnings) ? raw.warnings.filter((w: unknown) => typeof w === "string") : [],
+  };
+}

@@ -223,3 +223,73 @@ test("parseChainlinkVersion reads release versions only", () => {
   assert.ok(lib.isNewer("v0.2.7", "v0.2.10"));
   assert.ok(!lib.isNewer("v0.2.7", "v0.2.7"));
 });
+
+// ---------- blade ----------
+
+test("projectUsesBlade finds blade in [Tools] by alias or repo", () => {
+  const chain = (tools) => lib.parseChainToml(`[Tools]\n${tools}\n`);
+  assert.equal(lib.projectUsesBlade(chain('blade = "Sawblade-Entertainment/blade@v0.1.1"')), true);
+  assert.equal(lib.projectUsesBlade(chain('bld = "Sawblade-Entertainment/blade@v0.1.1"')), true);
+  assert.equal(lib.projectUsesBlade(chain('selene = "Kampfkarren/selene@0.32.0"')), false);
+  assert.equal(lib.projectUsesBlade(undefined), false);
+});
+
+test("bladeKindOf tells GUIs from models", () => {
+  assert.equal(lib.bladeKindOf("/a/Rig.FBX"), "model");
+  assert.equal(lib.bladeKindOf("/a/hud.rbxmx"), "ui");
+  assert.equal(lib.bladeKindOf("/a/client/Hud.story.luau"), "ui");
+  assert.equal(lib.bladeKindOf("/a/client/Hud.story.lua"), "ui");
+  assert.equal(lib.bladeKindOf("/a/client/Hud.luau"), undefined);
+  assert.equal(lib.bladeKindOf("/a/place.rbxl"), undefined);
+});
+
+test("bladeUiArgs passes devices, boxes and story times", () => {
+  assert.deepEqual(lib.bladeUiArgs("hud.rbxmx", "/t/o.png", { devices: [], boxes: false, time: "" }), ["ui", "render", "hud.rbxmx", "-o", "/t/o.png", "-json"]);
+  assert.deepEqual(
+    lib.bladeUiArgs("Hud.story.luau", "/t/o.png", { devices: ["phone", "bogus", "console"], boxes: true, time: "0, 0.1 x 0.25" }),
+    ["ui", "render", "Hud.story.luau", "-o", "/t/o.png", "-json", "-device", "phone,console", "-boxes", "-time", "0,0.1,0.25"],
+  );
+  // -time is for stories only.
+  assert.ok(!lib.bladeUiArgs("hud.rbxmx", "o.png", { devices: [], boxes: false, time: "1" }).includes("-time"));
+});
+
+test("bladeModelArgs passes views, shading, wire and size", () => {
+  assert.deepEqual(lib.bladeModelArgs("rig.fbx", "o.png", { views: [], shading: "lit", wire: false, size: 512 }), ["model", "render", "rig.fbx", "-o", "o.png", "-json", "-size", "512"]);
+  assert.deepEqual(
+    lib.bladeModelArgs("rig.fbx", "o.png", { views: ["iso", "nope"], shading: "uv", wire: true, size: 0 }),
+    ["model", "render", "rig.fbx", "-o", "o.png", "-json", "-view", "iso", "-shading", "uv", "-wire"],
+  );
+});
+
+// Captured from `blade ui render … -json` and `blade model render … -json` (blade v0.1.1).
+test("parseBladeRender reads a render and its warnings", () => {
+  const ui = lib.parseBladeRender(
+    `{"file":"fixtures/auto.rbxmx","output":"/t/ui.png","width":1728,"height":1164,"panels":[],"warnings":["Screen/AutoNeg is off the screen, at 100,450"]}`,
+    "warning: Screen/AutoNeg is off the screen, at 100,450\n",
+  );
+  assert.deepEqual(ui, { output: "/t/ui.png", width: 1728, height: 1164, warnings: ["Screen/AutoNeg is off the screen, at 100,450"], renderer: undefined });
+  const model = lib.parseBladeRender(`{"output":"/t/m.png","width":770,"height":770,"columns":2,"views":[],"renderer":"gpu","gpu":"Apple M2 (Metal)","warnings":[]}`);
+  assert.equal(model.renderer, "Apple M2 (Metal)");
+});
+
+test("parseBladeRender throws blade's error", () => {
+  assert.throws(() => lib.parseBladeRender(`{"error":"open nope.rbxmx: no such file or directory"}`), /open nope\.rbxmx/);
+  // With -json, blade prints errors as JSON on stderr.
+  assert.throws(() => lib.parseBladeRender("", `{"error":"open /nope.rbxmx: no such file or directory"}\n`), /^Error: open \/nope\.rbxmx: no such file or directory$/);
+  assert.throws(() => lib.parseBladeRender("", "warning: x\nerror: lune not found\n"), /^Error: lune not found$/);
+});
+
+test("parseBladeModelInfo summarizes counts, size and surface problems", () => {
+  const info = lib.parseBladeModelInfo(
+    JSON.stringify({
+      name: "SurvivorRig", units: "cm", triangles: 5821, vertices: 3083,
+      bounds: { min: [-2, -3, -0.625], max: [2, 5.2, 0.625], size: [4, 8.2, 1.25] },
+      meshes: [{}, {}], parts: [{}, {}, {}], warnings: [],
+      check: { ok: false, problems: [{ kind: "open_edges", part: "AtlasUVMarker", count: 3, note: "3 edges with a face on one side only" }] },
+    }),
+  );
+  assert.deepEqual(info, {
+    triangles: 5821, vertices: 3083, parts: 3, size: [4, 8.2, 1.25], units: "cm",
+    problems: ["AtlasUVMarker: 3 edges with a face on one side only"], warnings: [],
+  });
+});

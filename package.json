@@ -1,7 +1,7 @@
 {
   "name": "chainlink-vscode",
   "displayName": "ChainLink",
-  "description": "ChainLink for VS Code: install the ChainLink CLI, lint Luau with chainlink check, run the Studio sync server, manage tools and packages, and upload assets to Roblox.",
+  "description": "ChainLink for VS Code: install the ChainLink CLI, lint Luau with chainlink check, run the Studio sync server, manage tools and packages, upload assets to Roblox, and preview GUIs and FBX models with blade.",
   "version": "0.1.1",
   "publisher": "sawblade-entertainment",
   "license": "MIT",
@@ -22,7 +22,9 @@
     "luau",
     "chainlink",
     "studio",
-    "sync"
+    "sync",
+    "blade",
+    "fbx"
   ],
   "icon": "media/icon.png",
   "galleryBanner": {
@@ -222,6 +224,12 @@
         "title": "Open chain.toml",
         "category": "ChainLink",
         "icon": "$(go-to-file)"
+      },
+      {
+        "command": "chainlink.blade.preview",
+        "title": "Preview with blade",
+        "category": "ChainLink",
+        "icon": "$(open-preview)"
       }
     ],
     "viewsContainers": {
@@ -424,6 +432,24 @@
         {
           "command": "chainlink.assets.reveal",
           "when": "false"
+        },
+        {
+          "command": "chainlink.blade.preview",
+          "when": "chainlink.bladeAvailable"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "chainlink.blade.preview",
+          "when": "chainlink.bladeAvailable && (resourceExtname == .rbxmx || resourceExtname == .fbx || resourceFilename =~ /\\.story\\.luau?$/) && activeCustomEditorId != chainlink.bladeModel && activeCustomEditorId != chainlink.bladeUi",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "chainlink.blade.preview",
+          "when": "chainlink.bladeAvailable && (resourceExtname == .rbxmx || resourceExtname == .fbx || resourceFilename =~ /\\.story\\.luau?$/)",
+          "group": "navigation@9"
         }
       ]
     },
@@ -471,9 +497,37 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Look up the latest versions of tools (GitHub releases) and packages (Wally registry) to show available updates."
+        },
+        "chainlink.blade.path": {
+          "type": "string",
+          "default": "blade",
+          "markdownDescription": "Path to the `blade` executable, which previews GUIs (`.rbxmx`, Vide stories) and `.fbx` models. When left as `blade`, the extension looks in `~/.chainlink/bin` (where ChainLink installs the project's tools) and then on PATH.",
+          "scope": "machine-overridable"
         }
       }
-    }
+    },
+    "customEditors": [
+      {
+        "viewType": "chainlink.bladeModel",
+        "displayName": "blade Model Preview",
+        "selector": [
+          {
+            "filenamePattern": "*.fbx"
+          }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "chainlink.bladeUi",
+        "displayName": "blade UI Preview",
+        "selector": [
+          {
+            "filenamePattern": "*.rbxmx"
+          }
+        ],
+        "priority": "option"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run build -- --production",

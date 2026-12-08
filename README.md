@@ -20,6 +20,11 @@ VS Code support for [ChainLink](https://github.com/Sawblade-Entertainment/tool-c
   - See available updates (badge + yellow icon), **Update**, **Update All**, **Change Version…**, **Remove**, **Open Homepage**.
   - Every change runs `chainlink add` / `remove` followed by `chainlink install -y`.
 - **Assets** — the Assets view shows each file in `assets/` as uploaded (with its ID), changed, new or skipped, based on `assets.lock.json`. The **Upload** button (in the view and the status bar, with a count of pending files) runs `chainlink assets --dry-run`, asks you to confirm the list, then uploads. Copy an asset's `rbxassetid://` or its `asset "path"` reference from the context menu. **Set Open Cloud API Key…** saves a key with `chainlink login-cloud`.
+- **blade previews** — when [blade](https://github.com/Sawblade-Entertainment/blade) is in the project's `[Tools]` or installed (`~/.chainlink/bin`, PATH or `chainlink.blade.path`), GUIs and models can be looked at without leaving VS Code:
+  - **`.fbx` models** open in a preview drawn by `blade model render`: pick the views (front, back, left, right, top, bottom, iso), the shading (lit, or one channel such as `uv` or `normal`) and wireframe. Below it, `blade model info` gives the size, triangle, vertex and part counts and any surface problems that would show as holes in Roblox.
+  - **GUIs** drawn by `blade ui render`, as Roblox lays them out, on desktop, laptop, tablet, phone and console screens, with an outline of every element on request and blade's warnings (text that spills, small touch targets, UI in the notch or under the thumbstick, low contrast, overlaps). Works for `.rbxmx` files (**Open With… › blade UI Preview**) and Vide stories (`*.story.luau`), which can also be drawn at points in their animations (`0,0.1,0.2` makes a filmstrip).
+  - Run **ChainLink: Preview with blade** from the editor title bar, the Explorer's context menu or the Command Palette. Previews redraw when the file changes; a story's also redraws when any Luau file in its project is saved.
+  - If `chain.toml` lists blade but it isn't installed yet, the preview offers **Install Tools and Packages**.
 
 ## Settings
 
@@ -32,6 +37,7 @@ VS Code support for [ChainLink](https://github.com/Sawblade-Entertainment/tool-c
 | `chainlink.check.onStartup` | `true` | Check when the workspace opens |
 | `chainlink.serve.autoStart` | `false` | Start `chainlink serve` with the workspace |
 | `chainlink.serve.pollInterval` | `2000` | ms between `chainlink status` polls while serving |
+| `chainlink.blade.path` | `blade` | blade executable for previews; `~/.chainlink/bin`, then PATH, are checked when left as `blade` |
 | `chainlink.dependencies.checkForUpdates` | `true` | Look up the latest tool/package versions (GitHub, Wally). Set `GITHUB_TOKEN` to raise GitHub's rate limit |
 
 ## Development

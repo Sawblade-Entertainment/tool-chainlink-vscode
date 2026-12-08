@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Preview GUIs and models with blade, when it is in the project's `[Tools]` or installed: `.fbx` files open in a `blade model render` preview (views, shading, wireframe, plus size, triangle counts and surface problems from `blade model info`), and `.rbxmx` GUIs and Vide stories (`*.story.luau`) render with `blade ui render` on any mix of devices, with element outlines, animation filmstrips and blade's layout warnings. Run **ChainLink: Preview with blade** from the editor title, the Explorer or the Command Palette; previews redraw on change. New setting: `chainlink.blade.path`.
+
 ## 0.1.1
 
 - Install the ChainLink CLI from VS Code: when `chainlink` isn't found, the extension offers to download the latest release for your platform, verify its SHA-256 and run `chainlink self-install` (installs to `~/.chainlink/bin`, adds it to PATH and installs the Studio plugin). Also available as **ChainLink: Install ChainLink CLI**.
