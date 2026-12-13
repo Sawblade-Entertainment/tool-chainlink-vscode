@@ -402,6 +402,7 @@ export type CompletionContext =
   | { kind: "macro"; macro: "use" | "new" | "asset"; content: string; contentStart: number; variable?: string }
   | { kind: "lifecycle"; typed: string; start: number }
   | { kind: "modMember"; typed: string; start: number }
+  | { kind: "member"; object: string; op: "." | ":"; typed: string; start: number }
   | { kind: "code" }
   | { kind: "none" };
 
@@ -469,10 +470,313 @@ export function completionContext(prefix: string): CompletionContext {
   if (member) {
     return { kind: "modMember", typed: member[1], start: prefix.length - member[1].length };
   }
+  const access = /(?:^|[^.:\w])([A-Za-z_]\w*)\s*([.:])\s*(\w*)$/.exec(prefix);
+  if (access && !/^\s*function\s/.test(prefix) && !/^(?:local|return|and|or|not|then|do|else|end)$/.test(access[1])) {
+    return { kind: "member", object: access[1], op: access[2] as "." | ":", typed: access[3], start: prefix.length - access[3].length };
+  }
   if (/[.:]\s*\w*$/.test(prefix)) {
     return { kind: "none" };
   }
   return { kind: "code" };
+}
+
+// ---------- members of what `use` and `new` return ----------
+
+/** What a local was assigned from: `local X = use "…"` or `local X = new "…"`. */
+export interface MacroBinding {
+  macro: "use" | "new";
+  spec: string;
+}
+
+/** The `use`/`new` locals of a file; a later assignment to the same name wins. */
+export function macroBindings(source: string): Map<string, MacroBinding> {
+  const out = new Map<string, MacroBinding>();
+  const code = blankComments(source);
+  for (const m of code.matchAll(/\blocal\s+([A-Za-z_]\w*)\s*(?::[^=\n]*)?=\s*(use|new)\s*\(?\s*(["'])([^"'\n]+)\3/g)) {
+    out.set(m[1], { macro: m[2] as "use" | "new", spec: m[4] });
+  }
+  return out;
+}
+
+export interface RobloxMember {
+  name: string;
+  kind: "property" | "event" | "method";
+  type: string; // property/event type, or method parameters without self
+  returns?: string;
+  deprecated?: boolean;
+}
+
+export interface RobloxClass {
+  name: string;
+  superclass?: string;
+  members: RobloxMember[];
+}
+
+/** The `declare extern type X extends Y with … end` classes of luau-lsp's globalTypes.d.luau. */
+export function parseRobloxClasses(text: string): Map<string, RobloxClass> {
+  const out = new Map<string, RobloxClass>();
+  let current: RobloxClass | undefined;
+  let deprecated = false;
+  for (const line of text.split("\n")) {
+    if (!current) {
+      const head = /^declare extern type (\w+)(?: extends (\w+))? with\s*$/.exec(line);
+      if (head) {
+        current = { name: head[1], superclass: head[2], members: [] };
+        out.set(head[1], current);
+        deprecated = false;
+      }
+      continue;
+    }
+    if (/^end\s*$/.test(line)) {
+      current = undefined;
+      continue;
+    }
+    if (/^\s+@/.test(line)) {
+      deprecated = deprecated || /@\[?deprecated/.test(line);
+      continue;
+    }
+    const fn = /^\s+function (\w+)\(self\s*,?\s*(.*)\)(?::\s*(.+?))?\s*$/.exec(line);
+    const prop = fn ? undefined : /^\s+(\w+):\s*(.+?)\s*$/.exec(line);
+    if (fn) {
+      current.members.push({ name: fn[1], kind: "method", type: fn[2], returns: fn[3], deprecated: deprecated || undefined });
+    } else if (prop) {
+      const kind = /^RBXScriptSignal\b/.test(prop[2]) ? "event" : "property";
+      current.members.push({ name: prop[1], kind, type: prop[2], deprecated: deprecated || undefined });
+    }
+    deprecated = false;
+  }
+  return out;
+}
+
+/** A class's members followed by its superclasses' (the nearest first), each with the class that declares it. */
+export function robloxMembers(classes: Map<string, RobloxClass>, name: string): { member: RobloxMember; owner: string }[] {
+  const out: { member: RobloxMember; owner: string }[] = [];
+  const seen = new Set<string>();
+  for (let c = classes.get(name); c && !seen.has(c.name); c = c.superclass ? classes.get(c.superclass) : undefined) {
+    seen.add(c.name);
+    for (const member of c.members) {
+      if (!out.some((o) => o.member.name === member.name)) {
+        out.push({ member, owner: c.name });
+      }
+    }
+  }
+  return out;
+}
+
+export interface ModuleMember {
+  name: string;
+  kind: "function" | "method" | "field";
+  params?: string; // for functions and methods, as written
+  value?: string; // for fields, the start of what is assigned
+  doc?: string; // `--` comment lines right above
+}
+
+export interface ModuleExports {
+  members: ModuleMember[];
+  /** The module returns what it requires from here (`local x = require(…)` … `return x`). */
+  reexport?: string;
+}
+
+/** Replaces comments with spaces, keeping offsets and line breaks. */
+function blankComments(source: string): string {
+  const blank = (s: string) => s.replace(/[^\n]/g, " ");
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const c = source[i];
+    if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < source.length && source[j] !== c && source[j] !== "\n") {
+        j += source[j] === "\\" ? 2 : 1;
+      }
+      out += source.slice(i, j + 1);
+      i = j + 1;
+    } else if (c === "[" && /^\[=*\[/.test(source.slice(i, i + 64))) {
+      const eq = /^\[(=*)\[/.exec(source.slice(i))![1];
+      const close = source.indexOf(`]${eq}]`, i);
+      const end = close < 0 ? source.length : close + eq.length + 2;
+      out += source.slice(i, end);
+      i = end;
+    } else if (c === "-" && source[i + 1] === "-") {
+      const long = /^--\[(=*)\[/.exec(source.slice(i, i + 64));
+      let end: number;
+      if (long) {
+        const close = source.indexOf(`]${long[1]}]`, i);
+        end = close < 0 ? source.length : close + long[1].length + 2;
+      } else {
+        const nl = source.indexOf("\n", i);
+        end = nl < 0 ? source.length : nl;
+      }
+      out += blank(source.slice(i, end));
+      i = end;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
+}
+
+/** Also blanks string contents, so brackets inside strings don't count. */
+function blankStrings(code: string): string {
+  return code
+    .replace(/\[(=*)\[[\s\S]*?\]\1\]/g, (s) => s.replace(/[^\n]/g, " "))
+    .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, (s) => s[0] + " ".repeat(s.length - 2) + s[0]);
+}
+
+/** The `--` comment lines right above line `lineIndex`, without the dashes. */
+function docAbove(lines: string[], lineIndex: number): string | undefined {
+  const doc: string[] = [];
+  for (let i = lineIndex - 1; i >= 0; i--) {
+    const m = /^\s*---?\s?(.*)$/.exec(lines[i]);
+    if (!m || /^\s*--\[/.test(lines[i])) {
+      break;
+    }
+    doc.unshift(m[1]);
+  }
+  const text = doc.join("\n").trim();
+  return text || undefined;
+}
+
+/** The fields of the table constructor whose `{` is at `open`, at its top level. */
+function tableFields(code: string, flat: string, open: number, lines: string[]): ModuleMember[] {
+  const out: ModuleMember[] = [];
+  let depth = 0;
+  for (let i = open; i < flat.length; i++) {
+    const c = flat[i];
+    if (c === "{" || c === "(" || c === "[") {
+      depth++;
+    } else if (c === "}" || c === ")" || c === "]") {
+      if (--depth === 0) {
+        break;
+      }
+    } else if (depth === 1 && /[A-Za-z_]/.test(c) && /[\s{,;]/.test(flat[i - 1])) {
+      const m = /^([A-Za-z_]\w*)\s*=(?!=)\s*/.exec(flat.slice(i, i + 200));
+      if (m) {
+        const valueAt = i + m[0].length;
+        const fn = /^function\s*(\([^)]*\))/.exec(code.slice(valueAt, valueAt + 400));
+        const line = code.slice(0, i).split("\n").length - 1;
+        out.push(
+          fn
+            ? { name: m[1], kind: "function", params: fn[1].slice(1, -1).trim(), doc: docAbove(lines, line) }
+            : { name: m[1], kind: "field", value: /^[^,;\n]*/.exec(code.slice(valueAt, valueAt + 80))![0].trim(), doc: docAbove(lines, line) },
+        );
+        i = valueAt - 1;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * What a Luau module gives to `use`: the table it returns, with the functions, methods and fields
+ * it defines on it. `wrapped` is for ChainLink Services and Controllers, which return `mod`.
+ */
+export function moduleExports(source: string, wrapped = false): ModuleExports {
+  const code = blankComments(source);
+  const flat = blankStrings(code);
+  const lines = source.split("\n");
+  const returns = [...flat.matchAll(/^return\s+(.+?)\s*;?\s*$/gm)];
+  const last = returns.at(-1);
+  let name: string | undefined = wrapped && !last ? "mod" : undefined;
+  const members: ModuleMember[] = [];
+  if (last) {
+    const ident = /^([A-Za-z_]\w*)$/.exec(last[1]);
+    if (ident) {
+      name = ident[1];
+    } else if (last[1].startsWith("{")) {
+      return { members: tableFields(code, flat, last.index! + last[0].indexOf("{"), lines) };
+    } else {
+      const req = /^require\s*\(?\s*(.+?)\s*\)?$/.exec(code.slice(last.index! + 7, last.index! + last[0].length).trim());
+      return { members: [], reexport: req ? req[1].replace(/^\(|\)$/g, "").trim() : undefined };
+    }
+  }
+  if (!name) {
+    return { members };
+  }
+  const id = name.replace(/\$/g, "\\$");
+  const add = (m: ModuleMember) => {
+    if (!members.some((x) => x.name === m.name)) {
+      members.push(m);
+    }
+  };
+  const lineOf = (index: number) => flat.slice(0, index).split("\n").length - 1;
+
+  const decl = new RegExp(`^\\s*local\\s+${id}\\s*(?::[^=\\n]*)?=\\s*`, "m").exec(flat);
+  if (decl) {
+    const at = decl.index + decl[0].length;
+    const rest = code.slice(at, at + 400);
+    const req = /^require\s*\(?\s*([^\n)]+?)\s*\)?\s*(?:$|\n|;)/.exec(rest);
+    if (req) {
+      return { members, reexport: req[1].trim() };
+    }
+    const open = /^(?:setmetatable\s*\(\s*)?\{/.exec(flat.slice(at, at + 64));
+    if (open) {
+      tableFields(code, flat, at + open[0].length - 1, lines).forEach(add);
+    }
+  }
+  for (const m of flat.matchAll(new RegExp(`^\\s*function\\s+${id}\\s*([.:])\\s*([A-Za-z_]\\w*)\\s*(?:<[^>]*>)?\\s*\\(`, "gm"))) {
+    const open = m.index! + m[0].length;
+    let depth = 1;
+    let close = open;
+    while (close < flat.length && depth > 0) {
+      depth += flat[close] === "(" ? 1 : flat[close] === ")" ? -1 : 0;
+      close++;
+    }
+    const params = code.slice(open, close - 1).replace(/\s+/g, " ").trim();
+    add({ name: m[2], kind: m[1] === ":" ? "method" : "function", params, doc: docAbove(lines, lineOf(m.index! + m[0].search(/\S/))) });
+  }
+  for (const m of flat.matchAll(new RegExp(`^\\s*${id}\\s*\\.\\s*([A-Za-z_]\\w*)\\s*(?::[^=\\n]*)?=(?!=)\\s*`, "gm"))) {
+    const at = m.index! + m[0].length;
+    const fn = /^function\s*(?:<[^>]*>)?\s*\(([^)]*)\)/.exec(code.slice(at, at + 400));
+    const line = lineOf(m.index! + m[0].search(/\S/));
+    add(
+      fn
+        ? { name: m[1], kind: "function", params: fn[1].replace(/\s+/g, " ").trim(), doc: docAbove(lines, line) }
+        : { name: m[1], kind: "field", value: /^[^\n;]*/.exec(code.slice(at, at + 80))![0].trim(), doc: docAbove(lines, line) },
+    );
+  }
+  return { members };
+}
+
+/**
+ * The file a `require(…)` argument inside `fromFile` names, for following a module that returns
+ * another one: `script.X`, `script.Parent.X`, `"./x"`, `"../x"` and `"@self/x"`.
+ */
+export function resolveRequire(arg: string, fromFile: string, isFile: (p: string) => boolean): string | undefined {
+  const isInit = /^init\.luau?$/.test(path.basename(fromFile));
+  const dir = path.dirname(fromFile);
+  let base: string | undefined;
+  const str = /^(["'`])(.+)\1$/.exec(arg);
+  if (str) {
+    const spec = str[2];
+    if (spec.startsWith("@self/")) {
+      base = isInit ? path.join(dir, spec.slice(6)) : undefined;
+    } else if (spec.startsWith("./") || spec.startsWith("../")) {
+      base = path.resolve(isInit ? path.dirname(dir) : dir, spec);
+    }
+  } else {
+    const parts = arg.replace(/\s+/g, "").split(".");
+    if (parts[0] !== "script") {
+      return undefined;
+    }
+    // script is the module itself: an init file is its folder, any other file sits in one.
+    let at: string | undefined = isInit ? dir : undefined;
+    for (const p of parts.slice(1)) {
+      if (p === "Parent") {
+        at = at === undefined ? dir : path.dirname(at);
+      } else if (at === undefined || !/^\w+$/.test(p)) {
+        return undefined;
+      } else {
+        at = path.join(at, p);
+      }
+    }
+    base = at;
+  }
+  if (!base) {
+    return undefined;
+  }
+  return [`${base}.luau`, `${base}.lua`, path.join(base, "init.luau"), path.join(base, "init.lua")].find(isFile);
 }
 
 export type Side = "client" | "server";

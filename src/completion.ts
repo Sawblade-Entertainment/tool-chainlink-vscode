@@ -6,6 +6,7 @@ import * as vscode from "vscode";
 import {
   CompletionContext,
   LockedAsset,
+  ModuleMember,
   RobloxMetadata,
   RootMapping,
   assetState,
@@ -15,11 +16,17 @@ import {
   completionContext,
   definedHooks,
   lifecycleHooks,
+  macroBindings,
+  moduleExports,
   parseAssetLock,
   parseChainToml,
+  parseRobloxClasses,
   parseRobloxMetadata,
   parseRoots,
   requireName,
+  resolveRequire,
+  resolveUsePath,
+  robloxMembers,
   sideOf,
 } from "./lib";
 import { Project, Projects } from "./project";
@@ -57,6 +64,17 @@ class FileCache<T> {
 /** The Roblox API cache `chainlink check` downloads for luau-lsp; its first line lists services and creatable classes. */
 const robloxTypesFile = path.join(os.homedir(), ".chainlink", "cache", "luau-lsp", "globalTypes.None.d.luau");
 
+/** Where `chainlink install` unpacks packages: <scope>_<name>/<version>/. */
+const packagesHome = path.join(os.homedir(), ".chainlink", "packages");
+
+const isFile = (p: string) => {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
+
 function readFirstLine(file: string): string | undefined {
   let fd: number | undefined;
   try {
@@ -88,6 +106,9 @@ export class MacroCompletionProvider implements vscode.CompletionItemProvider {
     return typeof raw?.aliases === "object" && raw.aliases ? (raw.aliases as Record<string, string>) : {};
   });
   private metadata: { mtime: number; value: RobloxMetadata | undefined } | undefined;
+  private readonly classes = new FileCache((t) => parseRobloxClasses(t));
+  private readonly modules = new FileCache((t) => t);
+  private readonly projectJsons = new FileCache((t) => JSON.parse(t) as { tree?: { $path?: string } });
   private readonly hashes = new Map<string, { mtime: number; size: number; hash: string }>();
 
   constructor(private readonly projects: Projects) {}
@@ -103,6 +124,8 @@ export class MacroCompletionProvider implements vscode.CompletionItemProvider {
         return this.hookItems(ctx, doc, pos, project);
       case "modMember":
         return [this.priorityItem(ctx, pos)];
+      case "member":
+        return this.memberItems(ctx, doc, pos, project);
       case "code":
         return project ? this.macroSnippets() : undefined;
       default:
@@ -447,6 +470,134 @@ export class MacroCompletionProvider implements vscode.CompletionItemProvider {
     item.insertText = new vscode.SnippetString("priority = ${1:0}");
     item.documentation = new vscode.MarkdownString("Init order: lower runs `init` first (default 0); ties go by name.");
     return item;
+  }
+
+  // ---------- members of use / new locals ----------
+
+  private memberItems(ctx: Extract<CompletionContext, { kind: "member" }>, doc: vscode.TextDocument, pos: vscode.Position, project: Project | undefined): vscode.CompletionItem[] | undefined {
+    const before = doc.getText(new vscode.Range(0, 0, pos.line, 0));
+    const binding = macroBindings(before).get(ctx.object);
+    if (!binding) {
+      return undefined;
+    }
+    const after = doc.lineAt(pos.line).text.slice(pos.character);
+    const range = new vscode.Range(pos.line, ctx.start, pos.line, pos.character + (/^\w*/.exec(after)?.[0].length ?? 0));
+    let items: vscode.CompletionItem[] | undefined;
+    if (binding.macro === "new" || /^[A-Z]/.test(binding.spec)) {
+      items = this.classMemberItems(binding.spec, ctx.op);
+    } else {
+      const file = this.usedFile(binding.spec, doc, project);
+      items = file ? this.moduleMemberItems(file, ctx.op) : undefined;
+    }
+    for (const item of items ?? []) {
+      item.range = range;
+    }
+    return items;
+  }
+
+  private classMemberItems(className: string, op: "." | ":"): vscode.CompletionItem[] | undefined {
+    const classes = this.classes.get(robloxTypesFile);
+    if (!classes?.has(className)) {
+      return undefined;
+    }
+    return robloxMembers(classes, className)
+      .filter(({ member }) => (op === ":") === (member.kind === "method"))
+      .map(({ member, owner }) => {
+        const isMethod = member.kind === "method";
+        const item = new vscode.CompletionItem(
+          { label: member.name, detail: isMethod ? `(${member.type})` : `: ${member.type}`, description: owner },
+          isMethod ? K.Method : member.kind === "event" ? K.Event : K.Property,
+        );
+        item.detail = isMethod ? `${owner}:${member.name}(${member.type})${member.returns ? `: ${member.returns}` : ""}` : `${owner}.${member.name}: ${member.type}`;
+        item.sortText = `${member.deprecated ? "9" : owner === className ? "0" : "1"}${member.name}`;
+        if (member.deprecated) {
+          item.tags = [vscode.CompletionItemTag.Deprecated];
+        }
+        item.documentation = new vscode.MarkdownString(`[${owner}.${member.name}](https://create.roblox.com/docs/reference/engine/classes/${owner}#${member.name})`);
+        return item;
+      });
+  }
+
+  /** The file a `use "…"` module or package spec loads, if it is on disk. */
+  private usedFile(spec: string, doc: vscode.TextDocument, project: Project | undefined): string | undefined {
+    if (doc.uri.scheme !== "file") {
+      return undefined;
+    }
+    if (spec.startsWith(".")) {
+      return resolveUsePath(spec, doc.uri.fsPath, project?.root ?? "", [], isFile);
+    }
+    if (!project) {
+      return undefined;
+    }
+    if (spec.startsWith("@")) {
+      const [alias, ...rest] = spec.slice(1).split("/");
+      const target = (this.luaurcs.get(path.join(project.root, ".luaurc")) ?? {})[alias];
+      return target ? resolveUsePath(`./${rest.join("/")}`, path.join(project.root, target, "_"), project.root, [], isFile) : undefined;
+    }
+    if (spec.startsWith("/")) {
+      const roots = this.rootsFiles.get(path.join(project.root, "chainlink.json")) ?? parseRoots(undefined);
+      const [top, name, ...more] = spec.split("/").filter(Boolean);
+      return top === "packages" && name && more.length === 0 ? this.packageFile(name, project) : resolveUsePath(spec, doc.uri.fsPath, project.root, roots, isFile);
+    }
+    return this.packageFile(spec, project);
+  }
+
+  /** The entry module of a package from chain.toml, as `chainlink install` unpacked it. */
+  private packageFile(name: string, project: Project): string | undefined {
+    const chain = this.chainTomls.get(path.join(project.root, "chain.toml"));
+    if (chain?.packageName === name) {
+      return [path.join(project.root, "src", "init.luau"), path.join(project.root, "src", "init.lua")].find(isFile);
+    }
+    const dep = chain?.packages.find((d) => (d.repo.split("/").at(-1) ?? d.alias) === name);
+    if (!dep || !dep.repo.includes("/")) {
+      return undefined;
+    }
+    const dir = path.join(packagesHome, dep.repo.replace("/", "_"), dep.version);
+    const tree = this.projectJsons.get(path.join(dir, "default.project.json"))?.tree?.$path;
+    const bases = [...(typeof tree === "string" ? [path.join(dir, tree)] : []), path.join(dir, "src"), dir];
+    for (const base of bases) {
+      const hit = [base, `${base}.luau`, `${base}.lua`, path.join(base, "init.luau"), path.join(base, "init.lua")].find((p) => /\.luau?$/.test(p) && isFile(p));
+      if (hit) {
+        return hit;
+      }
+    }
+    return undefined;
+  }
+
+  private moduleMemberItems(file: string, op: "." | ":"): vscode.CompletionItem[] | undefined {
+    let members: ModuleMember[] = [];
+    // Follow modules that return what they require, a few levels deep.
+    for (let hop = 0, at: string | undefined = file; at && hop < 4; hop++) {
+      const text = this.modules.get(at);
+      if (text === undefined) {
+        return undefined;
+      }
+      const wrapped = /(?:Service|Controller)\.luau?$/.test(at);
+      const exp = moduleExports(text, wrapped);
+      members = exp.members;
+      if (wrapped) {
+        // The bootstrapper calls these; other modules don't.
+        const hooks = new Set([...lifecycleHooks.map((h) => h.name), "priority"]);
+        members = members.filter((m) => !hooks.has(m.name));
+      }
+      file = at;
+      at = exp.reexport ? resolveRequire(exp.reexport, at, isFile) : undefined;
+    }
+    const source = path.basename(file).replace(/^init\.luau?$/, path.basename(path.dirname(file)) + "/").replace(/\.luau?$/, "");
+    return members
+      .filter((m) => (op === ":") === (m.kind === "method"))
+      .map((m) => {
+        const callable = m.kind !== "field";
+        const item = new vscode.CompletionItem(
+          { label: m.name, detail: callable ? `(${m.params ?? ""})` : m.value ? ` = ${m.value}` : undefined, description: source },
+          m.kind === "method" ? K.Method : m.kind === "function" ? K.Function : K.Field,
+        );
+        item.sortText = `${m.name.startsWith("_") ? "1" : "0"}${m.name}`;
+        if (m.doc) {
+          item.documentation = new vscode.MarkdownString(m.doc);
+        }
+        return item;
+      });
   }
 
   // ---------- snippets ----------

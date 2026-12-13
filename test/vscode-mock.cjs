@@ -8,8 +8,9 @@ class CompletionItem { constructor(label, kind) { this.label = label; this.kind 
 class CompletionList { constructor(items, isIncomplete) { this.items = items; this.isIncomplete = isIncomplete; } }
 const Uri = { file: (p) => ({ scheme: "file", fsPath: p, toString: () => "file://" + p }) };
 const CompletionItemKind = new Proxy({}, { get: (_, k) => k });
+const CompletionItemTag = { Deprecated: 1 };
 module.exports = {
-  Position, Range, SnippetString, MarkdownString, CompletionItem, CompletionList, Uri, CompletionItemKind,
+  Position, Range, SnippetString, MarkdownString, CompletionItem, CompletionList, Uri, CompletionItemKind, CompletionItemTag,
   languages: { registerCompletionItemProvider: () => ({ dispose() {} }) },
   window: { createOutputChannel: () => ({ append() {}, appendLine() {}, show() {}, dispose() {} }) },
   /** A TextDocument over a string. */
@@ -17,7 +18,7 @@ module.exports = {
     const lines = text.split("\n");
     return {
       uri: Uri.file(file),
-      getText: () => text,
+      getText: (range) => (range ? lines.slice(range.start.line, range.end.line).map((l) => l + "\n").join("") : text),
       lineAt: (i) => ({ text: lines[i] }),
       path,
     };

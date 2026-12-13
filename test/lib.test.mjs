@@ -160,7 +160,10 @@ test("completionContext finds macro strings, hooks and mod members", () => {
   assert.equal(lib.completionContext('print("use "').kind, "none");
   assert.deepEqual(lib.completionContext("function mod:pl"), { kind: "lifecycle", typed: "pl", start: 13 });
   assert.deepEqual(lib.completionContext("mod.pri"), { kind: "modMember", typed: "pri", start: 4 });
-  assert.equal(lib.completionContext("local x = obj:Get").kind, "none");
+  assert.deepEqual(lib.completionContext("local x = obj:Get"), { kind: "member", object: "obj", op: ":", typed: "Get", start: 14 });
+  assert.equal(lib.completionContext("a.b.c").kind, "none"); // only a plain local's members
+  assert.equal(lib.completionContext("function Foo.ba").kind, "none"); // declaring, not using
+  assert.equal(lib.completionContext("x = 1.5").kind, "none");
   assert.equal(lib.completionContext("local x = us").kind, "code");
 });
 
