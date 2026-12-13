@@ -62,6 +62,94 @@ end
 declare extern type Part extends Instance with
 	Anchored: boolean
 end
+
+declare extern type Model extends Instance with
+	PrimaryPart: BasePart?
+end
+
+declare extern type Player extends Instance with
+	Character: Model?
+	CharacterAdded: RBXScriptSignal<Model>
+	UserId: number
+end
+
+declare extern type ServiceProvider extends Instance with
+	function GetService(self, className: string): Instance
+end
+
+declare extern type DataModel extends ServiceProvider with
+	JobId: string
+	function GetService(self, service: "UserGameSettings"): UserGameSettings
+end
+
+declare extern type Workspace extends Model with
+	Gravity: number
+end
+
+declare extern type RunService extends Instance with
+	Heartbeat: RBXScriptSignal<number>
+	function IsServer(self): boolean
+	function SetKey(self, key: EnumKeyCode?): ()
+end
+
+declare extern type RBXScriptConnection with
+	Connected: boolean
+	function Disconnect(self): nil
+end
+
+declare extern type Enum with
+	function GetEnumItems(self): { any }
+end
+
+declare extern type EnumItem with
+	Name: string
+	Value: number
+end
+
+declare extern type EnumKeyCode extends EnumItem with end
+declare extern type EnumKeyCode_INTERNAL extends Enum with
+	A: EnumKeyCode
+	Space: EnumKeyCode
+end
+
+declare extern type Vector3 with
+	Magnitude: number
+	X: number
+	function Dot(self, other: Vector3): number
+	function __add(self, other: Vector3): Vector3
+end
+
+type ENUM_LIST = {
+	KeyCode: EnumKeyCode_INTERNAL,
+} & { GetEnums: (self: ENUM_LIST) -> { Enum } }
+declare Enum: ENUM_LIST
+
+export type RBXScriptSignal<T... = ...any> = {
+    Wait: (self: RBXScriptSignal<T...>) -> T...,
+    Connect: (self: RBXScriptSignal<T...>, callback: (T...) -> ()) -> RBXScriptConnection,
+    Once: (self: RBXScriptSignal<T...>, callback: (T...) -> ()) -> RBXScriptConnection,
+}
+
+declare game: DataModel
+declare workspace: Workspace
+
+@[deprecated {use = "task.wait"}]
+declare function wait(delay: number?): (number, number)
+declare function tick(): number
+
+declare task: {
+    wait: (duration: number?) -> number,
+    spawn: <A..., R...>(threadOrFunction: thread | (A...) -> R..., A...) -> thread,
+}
+
+declare Instance: {
+	new: ((className: string, parent: Instance?) -> Instance),
+}
+
+declare Vector3: {
+	zero: Vector3,
+	new: ((x: number?, y: number?, z: number?) -> Vector3),
+}
 `);
 
 write(home, ".chainlink/packages/centau_vide/0.4.1/default.project.json", JSON.stringify({ name: "vide", tree: { $path: "src" } }));
@@ -185,6 +273,63 @@ test("a package local offers the package's exports, following modules that retur
   const vide = complete('local vide = use "vide"\nvide.');
   assert.deepEqual(vide.labels, ["nested", "root", "source", "version"]);
   assert.equal(vide.item("root").documentation.value, "Runs fn in a new scope.");
+});
+
+test("chains drill into members: signals, properties of properties, method results", () => {
+  const hb = complete('local RunService = use "RunService"\nRunService.Heartbeat:');
+  assert.deepEqual(hb.labels, ["Connect", "Once", "Wait"]);
+  assert.equal(hb.item("Connect").label.detail, "(callback: (number) -> ())"); // the signal's arguments filled in
+  assert.equal(hb.item("Connect").label.description, "RBXScriptSignal");
+  assert.deepEqual(complete('local RunService = use "RunService"\nRunService.Heartbeat:Connect(function() end):').labels, ["Disconnect"]);
+  assert.equal(complete('local RunService = use "RunService"\nRunService:Set').item("SetKey").label.detail, "(key: Enum.KeyCode?)");
+  assert.ok(complete('local Players = use "Players"\nPlayers.LocalPlayer.Character.').labels.includes("PrimaryPart"));
+  assert.ok(complete('local Players = use "Players"\nPlayers.LocalPlayer.CharacterAdded:Connect(function(c) end).').labels.includes("Connected"));
+  assert.ok(complete("game:GetService(\"Players\").LocalPlayer.").labels.includes("UserId")); // GetService("X") gives X
+  assert.ok(complete('Instance.new("Part").').labels.includes("Anchored"));
+  assert.ok(complete("Vector3.new(1, 2, 3).").labels.includes("Magnitude"));
+  assert.deepEqual(complete("Vector3.new(1, 2, 3):").labels, ["Dot"]); // not __add and other metamethods
+});
+
+test("locals assigned from chains and typed locals and parameters are followed", () => {
+  assert.ok(complete('local Players = use "Players"\nlocal player = Players.LocalPlayer\nplayer.').labels.includes("UserId"));
+  assert.ok(complete('local RunService = game:GetService("RunService")\nRunService.').labels.includes("Heartbeat"));
+  assert.ok(complete("function mod:playerAdded(player: Player)\n\tplayer.Character.").labels.includes("PrimaryPart"));
+  assert.ok(complete("local char: Model? = nil\nchar.").labels.includes("PrimaryPart"));
+  assert.ok(complete("local key: Enum.KeyCode\nkey.").labels.includes("Name"));
+  assert.equal(complete("local x = x.Parent\nx.").labels.length, 0); // no loop
+});
+
+test("globals: Enum, game, workspace, datatypes and libraries", () => {
+  const e = complete("Enum.");
+  assert.deepEqual(e.labels, ["KeyCode"]);
+  assert.equal(e.item("KeyCode").kind, "Enum");
+  assert.deepEqual(complete("Enum:").labels, ["GetEnums"]);
+  const kc = complete("Enum.KeyCode.");
+  assert.deepEqual(kc.labels, ["A", "Space"]);
+  assert.equal(kc.item("Space").kind, "EnumMember");
+  assert.equal(kc.item("Space").label.description, "Enum.KeyCode");
+  assert.match(kc.item("Space").documentation.value, /enums\/KeyCode/);
+  assert.deepEqual(complete("Enum.KeyCode:").labels, ["GetEnumItems"]);
+  assert.deepEqual(complete("Enum.KeyCode.Space.").labels, ["Name", "Value"]);
+  assert.ok(complete("game.").labels.includes("JobId"));
+  assert.ok(complete("workspace.").labels.includes("Gravity") && complete("workspace.").labels.includes("PrimaryPart"));
+  assert.deepEqual(complete("task.").labels, ["spawn", "wait"]);
+  assert.deepEqual(complete("Vector3.").labels, ["new", "zero"]);
+  assert.ok(complete("math.").labels.includes("clamp")); // Luau's own libraries are built in
+  assert.equal(complete("math.").item("clamp").label.detail, "(x: number, min: number, max: number)");
+  assert.ok(complete("string.").labels.includes("format"));
+});
+
+test("plain words offer locals, functions and globals, but not when naming something", () => {
+  const r = complete('local Players = use "Players"\nlocal function helper() end\nlocal x = ');
+  for (const name of ["Players", "helper", "Enum", "game", "workspace", "task", "math", "Vector3", "tick", "use"]) {
+    assert.ok(r.labels.includes(name), name);
+  }
+  assert.ok(!r.labels.includes("wait")); // deprecated
+  assert.equal(r.item("Players").label.description, 'use "Players"');
+  assert.equal(complete("local na").labels.length, 0);
+  assert.equal(complete("local function na").labels.length, 0);
+  assert.ok(complete("for _, p in pa").labels.includes("pairs"));
 });
 
 test("other dotted names are left to the editor", () => {

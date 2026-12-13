@@ -16,17 +16,27 @@ import {
   completionContext,
   definedHooks,
   lifecycleHooks,
-  macroBindings,
+  LocalDecl,
+  RobloxTypes,
+  TypeRef,
+  definedFunctions,
+  globalType,
+  localDeclarations,
+  memberDocUrl,
   moduleExports,
+  parseChain,
   parseAssetLock,
   parseChainToml,
-  parseRobloxClasses,
+  parseRobloxTypes,
   parseRobloxMetadata,
   parseRoots,
   requireName,
   resolveRequire,
   resolveUsePath,
-  robloxMembers,
+  resolveSteps,
+  typeDisplayName,
+  typeMembers,
+  typeRef,
   sideOf,
 } from "./lib";
 import { Project, Projects } from "./project";
@@ -106,7 +116,8 @@ export class MacroCompletionProvider implements vscode.CompletionItemProvider {
     return typeof raw?.aliases === "object" && raw.aliases ? (raw.aliases as Record<string, string>) : {};
   });
   private metadata: { mtime: number; value: RobloxMetadata | undefined } | undefined;
-  private readonly classes = new FileCache((t) => parseRobloxClasses(t));
+  private readonly robloxTypes = new FileCache((t) => parseRobloxTypes(t));
+  private luauOnly: RobloxTypes | undefined;
   private readonly modules = new FileCache((t) => t);
   private readonly projectJsons = new FileCache((t) => JSON.parse(t) as { tree?: { $path?: string } });
   private readonly hashes = new Map<string, { mtime: number; size: number; hash: string }>();
@@ -127,7 +138,7 @@ export class MacroCompletionProvider implements vscode.CompletionItemProvider {
       case "member":
         return this.memberItems(ctx, doc, pos, project);
       case "code":
-        return project ? this.macroSnippets() : undefined;
+        return this.codeItems(prefix, doc, pos, project);
       default:
         return undefined;
     }
@@ -474,48 +485,140 @@ export class MacroCompletionProvider implements vscode.CompletionItemProvider {
 
   // ---------- members of use / new locals ----------
 
+  /** Roblox's types from luau-lsp's cache, or Luau's own libraries alone until `chainlink check` has fetched it. */
+  private types(): RobloxTypes {
+    return this.robloxTypes.get(robloxTypesFile) ?? (this.luauOnly ??= parseRobloxTypes(""));
+  }
+
   private memberItems(ctx: Extract<CompletionContext, { kind: "member" }>, doc: vscode.TextDocument, pos: vscode.Position, project: Project | undefined): vscode.CompletionItem[] | undefined {
-    const before = doc.getText(new vscode.Range(0, 0, pos.line, 0));
-    const binding = macroBindings(before).get(ctx.object);
-    if (!binding) {
+    const chain = parseChain(ctx.chain);
+    if (!chain) {
+      return undefined;
+    }
+    const decls = localDeclarations(doc.getText(new vscode.Range(0, 0, pos.line, 0)));
+    const target = this.chainTarget(chain, decls, doc, project, 0);
+    if (!target) {
       return undefined;
     }
     const after = doc.lineAt(pos.line).text.slice(pos.character);
     const range = new vscode.Range(pos.line, ctx.start, pos.line, pos.character + (/^\w*/.exec(after)?.[0].length ?? 0));
-    let items: vscode.CompletionItem[] | undefined;
-    if (binding.macro === "new" || /^[A-Z]/.test(binding.spec)) {
-      items = this.classMemberItems(binding.spec, ctx.op);
-    } else {
-      const file = this.usedFile(binding.spec, doc, project);
-      items = file ? this.moduleMemberItems(file, ctx.op) : undefined;
-    }
+    const items = "module" in target ? this.moduleMemberItems(target.module, ctx.op) : this.typeMemberItems(target, ctx.op);
     for (const item of items ?? []) {
       item.range = range;
     }
     return items;
   }
 
-  private classMemberItems(className: string, op: "." | ":"): vscode.CompletionItem[] | undefined {
-    const classes = this.classes.get(robloxTypesFile);
-    if (!classes?.has(className)) {
+  /** What a chain such as `RunService.Heartbeat` or `game:GetService("Players").LocalPlayer` gives: a Roblox type or a module file. */
+  private chainTarget(chain: NonNullable<ReturnType<typeof parseChain>>, decls: Map<string, LocalDecl>, doc: vscode.TextDocument, project: Project | undefined, depth: number): TypeRef | { module: string } | undefined {
+    const db = this.types();
+    const decl = decls.get(chain.root);
+    let start: TypeRef | undefined;
+    if (!decl) {
+      start = globalType(db, chain.root, chain.rootArgs);
+    } else if (chain.rootArgs !== undefined) {
+      return undefined;
+    } else if ("macro" in decl) {
+      if (decl.macro === "new" || /^[A-Z]/.test(decl.spec)) {
+        start = { name: decl.spec };
+      } else {
+        const file = this.usedFile(decl.spec, doc, project);
+        return file && chain.steps.length === 0 ? { module: file } : undefined;
+      }
+    } else if ("type" in decl) {
+      start = typeRef(decl.type.replace(/^Enum\.(\w+)$/, "Enum$1"));
+    } else if (depth < 4) {
+      // local x = a.b.c: work out a.b.c first (without x itself, so `local x = x.Parent` ends).
+      const inner = parseChain(decl.expr);
+      const rest = new Map(decls);
+      rest.delete(chain.root);
+      const t = inner ? this.chainTarget(inner, rest, doc, project, depth + 1) : undefined;
+      if (t && "module" in t) {
+        return chain.steps.length === 0 ? t : undefined;
+      }
+      start = t;
+    }
+    return resolveSteps(db, start, chain.steps);
+  }
+
+  private typeMemberItems(ref: TypeRef, op: "." | ":"): vscode.CompletionItem[] | undefined {
+    const db = this.types();
+    if (!db.types.has(ref.name)) {
       return undefined;
     }
-    return robloxMembers(classes, className)
-      .filter(({ member }) => (op === ":") === (member.kind === "method"))
+    const isEnum = (t: string) => /^Enum\w+_INTERNAL$/.test(typeRef(t)?.name ?? "");
+    return typeMembers(db, ref)
+      .filter(({ member }) => (op === ":") === (member.kind === "method") && !member.name.startsWith("__"))
       .map(({ member, owner }) => {
-        const isMethod = member.kind === "method";
+        const callable = member.kind === "method" || member.kind === "function";
+        const params = typeDisplayName(db, member.type);
+        const ownerName = typeDisplayName(db, owner);
+        const kind = callable
+          ? member.kind === "method" ? K.Method : K.Function
+          : member.kind === "event" ? K.Event : isEnum(member.type) ? K.Enum : /^Enum\w+_INTERNAL$/.test(owner) ? K.EnumMember : K.Property;
+        const shownType = typeDisplayName(db, member.type);
         const item = new vscode.CompletionItem(
-          { label: member.name, detail: isMethod ? `(${member.type})` : `: ${member.type}`, description: owner },
-          isMethod ? K.Method : member.kind === "event" ? K.Event : K.Property,
+          { label: member.name, detail: callable ? `(${params})` : kind === K.Enum || kind === K.EnumMember ? undefined : `: ${shownType}`, description: ownerName },
+          kind,
         );
-        item.detail = isMethod ? `${owner}:${member.name}(${member.type})${member.returns ? `: ${member.returns}` : ""}` : `${owner}.${member.name}: ${member.type}`;
-        item.sortText = `${member.deprecated ? "9" : owner === className ? "0" : "1"}${member.name}`;
+        const sep = member.kind === "method" ? ":" : ".";
+        const more = member.overloads ? ` (+${member.overloads} overload${member.overloads > 1 ? "s" : ""})` : "";
+        item.detail = callable
+          ? `${ownerName}${sep}${member.name}(${params})${member.returns ? `: ${typeDisplayName(db, member.returns)}` : ""}${more}`
+          : `${ownerName}.${member.name}${kind === K.EnumMember ? "" : `: ${shownType}`}`;
+        item.sortText = `${member.deprecated ? "9" : owner === ref.name ? "0" : "1"}${member.name}`;
         if (member.deprecated) {
           item.tags = [vscode.CompletionItemTag.Deprecated];
         }
-        item.documentation = new vscode.MarkdownString(`[${owner}.${member.name}](https://create.roblox.com/docs/reference/engine/classes/${owner}#${member.name})`);
+        const url = memberDocUrl(db, owner, member);
+        if (url) {
+          item.documentation = new vscode.MarkdownString(`[${ownerName}${sep}${member.name}](${url})`);
+        }
         return item;
       });
+  }
+
+  /** Plain words: locals and functions of the file, Roblox and Luau globals, and the macro snippets. */
+  private codeItems(prefix: string, doc: vscode.TextDocument, pos: vscode.Position, project: Project | undefined): vscode.CompletionItem[] | undefined {
+    if (/\b(?:local|function)\s+[\w\s,]*$/.test(prefix) || (/\bfor\s+[\w\s,]*$/.test(prefix) && !/\bin\b/.test(prefix))) {
+      return undefined; // naming something new
+    }
+    const items: vscode.CompletionItem[] = project ? this.macroSnippets() : [];
+    const seen = new Set<string>();
+    const before = doc.getText(new vscode.Range(0, 0, pos.line, 0));
+    for (const [name, decl] of [...localDeclarations(before)].reverse()) {
+      if (seen.has(name)) {
+        continue;
+      }
+      seen.add(name);
+      const item = new vscode.CompletionItem({ label: name, description: "macro" in decl ? `${decl.macro} "${decl.spec}"` : "type" in decl ? decl.type : undefined }, K.Variable);
+      item.sortText = `0${name}`;
+      items.push(item);
+    }
+    for (const name of definedFunctions(doc.getText())) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        const item = new vscode.CompletionItem(name, K.Function);
+        item.sortText = `0${name}`;
+        items.push(item);
+      }
+    }
+    const db = this.types();
+    for (const [name, g] of db.globals) {
+      if (seen.has(name) || g.deprecated) {
+        continue;
+      }
+      const isTable = g.type.startsWith("global ");
+      const lib = isTable && /^[a-z]/.test(name);
+      const item = new vscode.CompletionItem(
+        { label: name, detail: g.kind === "function" ? `(${g.type})` : isTable ? undefined : `: ${typeDisplayName(db, g.type)}`, description: lib ? "library" : "global" },
+        g.kind === "function" ? K.Function : lib ? K.Module : isTable || name === "Enum" ? K.Class : K.Variable,
+      );
+      item.detail = g.kind === "function" ? `${name}(${g.type})${g.returns ? `: ${g.returns}` : ""}` : `${name}: ${typeDisplayName(db, g.type)}`;
+      item.sortText = `2${name}`;
+      items.push(item);
+    }
+    return items;
   }
 
   /** The file a `use "…"` module or package spec loads, if it is on disk. */

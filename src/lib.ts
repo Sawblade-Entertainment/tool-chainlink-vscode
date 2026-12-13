@@ -402,7 +402,7 @@ export type CompletionContext =
   | { kind: "macro"; macro: "use" | "new" | "asset"; content: string; contentStart: number; variable?: string }
   | { kind: "lifecycle"; typed: string; start: number }
   | { kind: "modMember"; typed: string; start: number }
-  | { kind: "member"; object: string; op: "." | ":"; typed: string; start: number }
+  | { kind: "member"; chain: string; op: "." | ":"; typed: string; start: number }
   | { kind: "code" }
   | { kind: "none" };
 
@@ -470,9 +470,9 @@ export function completionContext(prefix: string): CompletionContext {
   if (member) {
     return { kind: "modMember", typed: member[1], start: prefix.length - member[1].length };
   }
-  const access = /(?:^|[^.:\w])([A-Za-z_]\w*)\s*([.:])\s*(\w*)$/.exec(prefix);
-  if (access && !/^\s*function\s/.test(prefix) && !/^(?:local|return|and|or|not|then|do|else|end)$/.test(access[1])) {
-    return { kind: "member", object: access[1], op: access[2] as "." | ":", typed: access[3], start: prefix.length - access[3].length };
+  const access = memberAccess(prefix);
+  if (access) {
+    return { kind: "member", ...access };
   }
   if (/[.:]\s*\w*$/.test(prefix)) {
     return { kind: "none" };
@@ -481,6 +481,66 @@ export function completionContext(prefix: string): CompletionContext {
 }
 
 // ---------- members of what `use` and `new` return ----------
+
+/** `a.b:c("x").` at the end of a line prefix: the chain before the last `.` or `:`, and the word typed after it. */
+function memberAccess(prefix: string): { chain: string; op: "." | ":"; typed: string; start: number } | undefined {
+  const tail = /([.:])\s*(\w*)$/.exec(prefix);
+  if (!tail || /^\s*(?:local\s+)?function\s+[\w.:]*$/.test(prefix)) {
+    return undefined;
+  }
+  // Walk back over names, dots, colons and called parentheses.
+  let i = tail.index;
+  while (i > 0) {
+    const c = prefix[i - 1];
+    if (/[\w.:]/.test(c)) {
+      i--;
+    } else if (c === " " || c === "\t") {
+      // Spaces only around a dot or colon: `a . b`, not `return b`.
+      let k = i - 1;
+      while (k > 0 && /\s/.test(prefix[k - 1])) {
+        k--;
+      }
+      if (!/[.:]/.test(prefix[i] ?? "") && !/[.:]/.test(prefix[k - 1] ?? "")) {
+        break;
+      }
+      i = k;
+    } else if (c === ")") {
+      let depth = 0;
+      let j = i - 1;
+      for (; j >= 0; j--) {
+        const d = prefix[j];
+        if (d === '"' || d === "'" || d === "`") {
+          j = prefix.lastIndexOf(d, j - 1);
+          if (j < 0) {
+            return undefined;
+          }
+        } else if (d === ")") {
+          depth++;
+        } else if (d === "(" && --depth === 0) {
+          break;
+        }
+      }
+      if (j < 0) {
+        return undefined;
+      }
+      i = j;
+    } else {
+      break;
+    }
+  }
+  const chain = prefix.slice(i, tail.index).trim();
+  const first = /^[A-Za-z_]\w*/.exec(chain)?.[0];
+  if (!first || /^(local|return|and|or|not|then|do|else|elseif|end|if|while|until|in|for|function)$/.test(first)) {
+    return undefined;
+  }
+  return { chain, op: tail[1] as "." | ":", typed: tail[2], start: prefix.length - tail[2].length };
+}
+
+/** How a local got its value, as far as completions care. */
+export type LocalDecl =
+  | { macro: "use" | "new"; spec: string } // local X = use "…" / new "…"
+  | { type: string } // local x: Player, or a parameter (player: Player)
+  | { expr: string }; // local x = Players.LocalPlayer
 
 /** What a local was assigned from: `local X = use "…"` or `local X = new "…"`. */
 export interface MacroBinding {
@@ -491,77 +551,595 @@ export interface MacroBinding {
 /** The `use`/`new` locals of a file; a later assignment to the same name wins. */
 export function macroBindings(source: string): Map<string, MacroBinding> {
   const out = new Map<string, MacroBinding>();
-  const code = blankComments(source);
-  for (const m of code.matchAll(/\blocal\s+([A-Za-z_]\w*)\s*(?::[^=\n]*)?=\s*(use|new)\s*\(?\s*(["'])([^"'\n]+)\3/g)) {
-    out.set(m[1], { macro: m[2] as "use" | "new", spec: m[4] });
+  for (const [name, decl] of localDeclarations(source)) {
+    if ("macro" in decl) {
+      out.set(name, decl);
+    }
   }
   return out;
 }
+
+/**
+ * The locals and parameters of a file and where their values come from; a later declaration of
+ * the same name wins. Only the forms completions can follow: macros, type annotations and
+ * `local x = a.b:c("…")` chains.
+ */
+export function localDeclarations(source: string): Map<string, LocalDecl> {
+  const code = blankComments(source);
+  const found: { at: number; name: string; decl: LocalDecl }[] = [];
+  for (const m of code.matchAll(/\blocal\s+([A-Za-z_]\w*)\s*(?::\s*([^=\n]+?))?\s*=\s*(use|new)\s*\(?\s*(["'])([^"'\n]+)\4/g)) {
+    found.push({ at: m.index!, name: m[1], decl: { macro: m[3] as "use" | "new", spec: m[5] } });
+  }
+  for (const m of code.matchAll(/\blocal\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_][\w.:]*(?:\([^()\n]*\)[\w.:]*)*)[ \t]*;?[ \t]*(?=\n|$)/g)) {
+    if (!/^(use|new|asset)$/.test(m[2])) {
+      found.push({ at: m.index!, name: m[1], decl: { expr: m[2] } });
+    }
+  }
+  // Annotated locals and parameters: `local x: T`, `(a: T, b: U)`.
+  for (const m of code.matchAll(/(?:\blocal\s+|[(,]\s*)([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w.]*)(?![\w.]|\s*\()/g)) {
+    const prev = [...found].reverse().find((f) => f.name === m[1]);
+    if (prev && prev.at === m.index! && "macro" in prev.decl) {
+      continue; // local X: T = use "…": the macro says more
+    }
+    found.push({ at: m.index! + 0.5, name: m[1], decl: { type: m[2] } });
+  }
+  found.sort((a, b) => a.at - b.at);
+  const out = new Map<string, LocalDecl>();
+  for (const f of found) {
+    out.delete(f.name); // keep insertion order = declaration order
+    out.set(f.name, f.decl);
+  }
+  return out;
+}
+
+/** Names a file defines with `local function f` or `function f`, for plain completions. */
+export function definedFunctions(source: string): string[] {
+  const code = blankComments(source);
+  return [...new Set([...code.matchAll(/^\s*(?:local\s+)?function\s+([A-Za-z_]\w*)\s*\(/gm)].map((m) => m[1]))];
+}
+
+// ---------- the Roblox and Luau type definitions ----------
 
 export interface RobloxMember {
   name: string;
-  kind: "property" | "event" | "method";
-  type: string; // property/event type, or method parameters without self
+  kind: "property" | "event" | "method" | "function";
+  type: string; // a property's type, or the parameters of a function (without self)
   returns?: string;
   deprecated?: boolean;
+  overloads?: number; // other signatures besides this one
 }
 
-export interface RobloxClass {
+export interface RobloxType {
   name: string;
+  /** class: `declare extern type`; table: a `type X = { … }` alias or a global's table. */
+  kind: "class" | "table";
   superclass?: string;
+  generics?: string[];
   members: RobloxMember[];
 }
 
-/** The `declare extern type X extends Y with … end` classes of luau-lsp's globalTypes.d.luau. */
-export function parseRobloxClasses(text: string): Map<string, RobloxClass> {
-  const out = new Map<string, RobloxClass>();
-  let current: RobloxClass | undefined;
-  let deprecated = false;
-  for (const line of text.split("\n")) {
-    if (!current) {
-      const head = /^declare extern type (\w+)(?: extends (\w+))? with\s*$/.exec(line);
-      if (head) {
-        current = { name: head[1], superclass: head[2], members: [] };
-        out.set(head[1], current);
-        deprecated = false;
+export interface RobloxTypes {
+  types: Map<string, RobloxType>;
+  globals: Map<string, RobloxMember>;
+}
+
+/** A named type with its generic arguments: `RBXScriptSignal<Player>`. */
+export interface TypeRef {
+  name: string;
+  args?: string;
+}
+
+/** Splits at `sep` outside brackets, parentheses, braces and generics. */
+function splitTop(text: string, sep: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "{" || c === "[" || c === "<") {
+      depth++;
+    } else if (c === ")" || c === "}" || c === "]" || (c === ">" && text[i - 1] !== "-")) {
+      depth--;
+    } else if (depth === 0 && text.startsWith(sep, i)) {
+      out.push(text.slice(start, i));
+      start = i + sep.length;
+    }
+  }
+  out.push(text.slice(start));
+  return out;
+}
+
+/** The index of the bracket closing the one at `open`. */
+function matching(text: string, open: number): number {
+  const pairs: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
+  const close = pairs[text[open]];
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === text[open]) {
+      depth++;
+    } else if (text[i] === close && --depth === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function stripParens(t: string): string {
+  t = t.trim();
+  while (t.startsWith("(") && matching(t, 0) === t.length - 1) {
+    t = t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+/** The parameters and return type of a function type, or undefined for any other type. */
+function functionType(type: string): { params: string; returns: string; overloads: number } | undefined {
+  const parts = splitTop(type.trim(), "&");
+  let s = stripParens(parts[0]).replace(/^<[^>]*>\s*/, "");
+  if (!s.startsWith("(")) {
+    return undefined;
+  }
+  const close = matching(s, 0);
+  const after = s.slice(close + 1).trim();
+  if (close < 0 || !after.startsWith("->")) {
+    return undefined;
+  }
+  return { params: s.slice(1, close).trim(), returns: after.slice(2).trim(), overloads: parts.length - 1 };
+}
+
+/** Members of the `{ name: type, … }` tables in a type expression (several when joined with `&`). */
+function tableMembers(text: string): RobloxMember[] {
+  const out: RobloxMember[] = [];
+  for (const part of splitTop(text, "&")) {
+    const t = part.trim();
+    if (!t.startsWith("{")) {
+      continue;
+    }
+    for (const field of splitTop(t.slice(1, matching(t, 0)), ",")) {
+      const m = /^\s*([A-Za-z_]\w*)\s*:\s*([\s\S]+?)\s*$/.exec(field);
+      if (!m) {
+        continue;
       }
-      continue;
+      const fn = functionType(m[2]);
+      if (!fn) {
+        out.push({ name: m[1], kind: /^RBXScriptSignal\b/.test(m[2]) ? "event" : "property", type: m[2].replace(/\s+/g, " ") });
+        continue;
+      }
+      const params = splitTop(fn.params, ",").map((p) => p.trim()).filter(Boolean);
+      const isMethod = /^self\b/.test(params[0] ?? "");
+      out.push({
+        name: m[1],
+        kind: isMethod ? "method" : "function",
+        type: (isMethod ? params.slice(1) : params).join(", "),
+        returns: fn.returns,
+        overloads: fn.overloads || undefined,
+      });
     }
-    if (/^end\s*$/.test(line)) {
-      current = undefined;
-      continue;
-    }
-    if (/^\s+@/.test(line)) {
-      deprecated = deprecated || /@\[?deprecated/.test(line);
-      continue;
-    }
-    const fn = /^\s+function (\w+)\(self\s*,?\s*(.*)\)(?::\s*(.+?))?\s*$/.exec(line);
-    const prop = fn ? undefined : /^\s+(\w+):\s*(.+?)\s*$/.exec(line);
-    if (fn) {
-      current.members.push({ name: fn[1], kind: "method", type: fn[2], returns: fn[3], deprecated: deprecated || undefined });
-    } else if (prop) {
-      const kind = /^RBXScriptSignal\b/.test(prop[2]) ? "event" : "property";
-      current.members.push({ name: prop[1], kind, type: prop[2], deprecated: deprecated || undefined });
-    }
-    deprecated = false;
   }
   return out;
 }
 
-/** A class's members followed by its superclasses' (the nearest first), each with the class that declares it. */
-export function robloxMembers(classes: Map<string, RobloxClass>, name: string): { member: RobloxMember; owner: string }[] {
+/** The text of a type expression starting at `lines[i].slice(col)`, through its closing bracket and any `& {…}`. */
+function collectType(lines: string[], i: number, col: number): { text: string; end: number } {
+  let text = lines[i].slice(col);
+  let end = i;
+  const open = (s: string) => {
+    let d = 0;
+    for (const c of s) {
+      d += c === "{" || c === "(" ? 1 : c === "}" || c === ")" ? -1 : 0;
+    }
+    return d;
+  };
+  while (end + 1 < lines.length && (open(text) > 0 || /&\s*$/.test(text) || /^\s*&/.test(lines[end + 1]))) {
+    end++;
+    text += "\n" + lines[end];
+  }
+  return { text, end };
+}
+
+/**
+ * Reads luau-lsp's Roblox definitions (globalTypes.d.luau) and Luau's own libraries: classes and
+ * enums (`declare extern type`), table types (`type X = { … }`, such as RBXScriptSignal and the
+ * Enum list) and globals (`declare game: DataModel`, `declare Vector3: { … }`, `declare function`).
+ */
+export function parseRobloxTypes(text: string): RobloxTypes {
+  const types = new Map<string, RobloxType>();
+  const globals = new Map<string, RobloxMember>();
+  const lines = `${text}\n${luauLibraries}`.split("\n");
+  let deprecated = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^@/.test(line)) {
+      deprecated = deprecated || /deprecated/.test(line);
+      continue;
+    }
+    let m: RegExpExecArray | null;
+    if ((m = /^declare extern type (\w+)(?: extends (\w+))? with(\s+end)?\s*$/.exec(line))) {
+      const type: RobloxType = { name: m[1], kind: "class", superclass: m[2], members: [] };
+      types.set(m[1], type);
+      if (!m[3]) {
+        i = classBody(lines, i + 1, type);
+      }
+    } else if ((m = /^(?:export\s+)?type (\w+)(?:<(.*?)>)?\s*=\s*/.exec(line))) {
+      const { text: body, end } = collectType(lines, i, m[0].length);
+      if (body.trim().startsWith("{")) {
+        const generics = m[2] ? splitTop(m[2], ",").map((g) => g.split("=")[0].trim()) : undefined;
+        types.set(m[1], { name: m[1], kind: "table", generics, members: tableMembers(body) });
+      }
+      i = end;
+    } else if ((m = /^declare (\w+)\s*:\s*/.exec(line))) {
+      const { text: body, end } = collectType(lines, i, m[0].length);
+      if (body.trim().startsWith("{")) {
+        types.set(`global ${m[1]}`, { name: `global ${m[1]}`, kind: "table", members: tableMembers(body) });
+        globals.set(m[1], { name: m[1], kind: "property", type: `global ${m[1]}`, deprecated: deprecated || undefined });
+      } else {
+        globals.set(m[1], { name: m[1], kind: "property", type: body.trim(), deprecated: deprecated || undefined });
+      }
+      i = end;
+    } else if ((m = /^declare function (\w+)(?:<[^>]*>)?\((.*)\)(?:\s*:\s*(.+?))?\s*$/.exec(line))) {
+      if (!globals.has(m[1])) {
+        globals.set(m[1], { name: m[1], kind: "function", type: m[2], returns: m[3], deprecated: deprecated || undefined });
+      }
+    }
+    deprecated = false;
+  }
+  return { types, globals };
+}
+
+/** Reads a class's members up to its `end`; returns the index of that line. */
+function classBody(lines: string[], start: number, type: RobloxType): number {
+  let deprecated = false;
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^end\s*$/.test(line)) {
+      return i;
+    }
+    if (/^\s+@/.test(line)) {
+      deprecated = deprecated || /deprecated/.test(line);
+      continue;
+    }
+    const head = /^\s+function (\w+)\(/.exec(line);
+    let fn: string[] | undefined;
+    if (head) {
+      const close = matching(line, head[0].length - 1);
+      const params = splitTop(line.slice(head[0].length, close), ",").map((p) => p.trim());
+      const returns = /^\s*:\s*(.+?)\s*$/.exec(line.slice(close + 1))?.[1];
+      fn = [line, head[1], (params[0] ?? "").startsWith("self") ? params.slice(1).join(", ") : params.join(", "), returns as string];
+    }
+    const prop = fn ? undefined : /^\s+(\w+):\s*(.+?)\s*$/.exec(line);
+    if (fn) {
+      const same = type.members.find((x) => x.name === fn[1] && x.kind === "method");
+      if (same) {
+        same.overloads = (same.overloads ?? 0) + 1;
+      } else {
+        type.members.push({ name: fn[1], kind: "method", type: fn[2], returns: fn[3], deprecated: deprecated || undefined });
+      }
+    } else if (prop) {
+      const kind = /^RBXScriptSignal\b/.test(prop[2]) ? "event" : "property";
+      type.members.push({ name: prop[1], kind, type: prop[2], deprecated: deprecated || undefined });
+    }
+    deprecated = false;
+  }
+  return lines.length;
+}
+
+/** The single named type a type expression stands for: `Player?` → Player, `RBXScriptSignal<Player>`. */
+export function typeRef(expr: string | undefined): TypeRef | undefined {
+  if (!expr) {
+    return undefined;
+  }
+  const parts = splitTop(stripParens(expr), "|")
+    .map((p) => stripParens(p).replace(/\?$/, "").trim())
+    .filter((p) => p && p !== "nil");
+  if (parts.length !== 1) {
+    return undefined;
+  }
+  const m = /^((?:global )?[A-Za-z_]\w*)(?:\s*<([\s\S]*)>)?$/.exec(stripParens(parts[0]));
+  return m ? { name: m[1], args: m[2] } : undefined;
+}
+
+/** The members of a type and its superclasses (nearest first), each with the type that declares it. */
+export function typeMembers(db: RobloxTypes, ref: TypeRef): { member: RobloxMember; owner: string }[] {
   const out: { member: RobloxMember; owner: string }[] = [];
   const seen = new Set<string>();
-  for (let c = classes.get(name); c && !seen.has(c.name); c = c.superclass ? classes.get(c.superclass) : undefined) {
-    seen.add(c.name);
-    for (const member of c.members) {
+  for (let t = db.types.get(ref.name); t && !seen.has(t.name); t = t.superclass ? db.types.get(t.superclass) : undefined) {
+    seen.add(t.name);
+    // Fill in generic arguments, so RBXScriptSignal<Player>'s Connect takes (Player) -> ().
+    const subst = (s: string | undefined) => {
+      if (!s || !t!.generics?.length) {
+        return s;
+      }
+      const args = ref.args ? splitTop(ref.args, ",").map((a) => a.trim()) : [];
+      let r = s;
+      t!.generics.forEach((g, i) => {
+        const arg = args[i] ?? (g.endsWith("...") ? "...any" : "any");
+        const name = g.replace(/\.\.\.$/, "");
+        r = g.endsWith("...")
+          ? r.replace(new RegExp(`\\(${name}\\.\\.\\.\\)`, "g"), `(${stripParens(arg)})`).replace(new RegExp(`\\b${name}\\.\\.\\.`, "g"), stripParens(arg))
+          : r.replace(new RegExp(`\\b${name}\\b`, "g"), arg);
+      });
+      return r;
+    };
+    for (const member of t.members) {
       if (!out.some((o) => o.member.name === member.name)) {
-        out.push({ member, owner: c.name });
+        out.push({ member: t.generics ? { ...member, type: subst(member.type)!, returns: subst(member.returns) } : member, owner: t.name });
       }
     }
   }
   return out;
 }
+
+/** Methods whose result is the class named by their string argument: `game:GetService("Players")`. */
+const classArgMethods = new Set([
+  "GetService", "FindService", "new", "FindFirstChildOfClass", "FindFirstChildWhichIsA", "FindFirstAncestorOfClass", "FindFirstAncestorWhichIsA",
+]);
+
+export interface ChainStep {
+  op: "." | ":";
+  name: string;
+  args?: string; // set when the step is called
+}
+
+export interface Chain {
+  root: string;
+  rootArgs?: string; // the root is called: `UserSettings()`
+  steps: ChainStep[];
+}
+
+/** Parses `a.b:c("x").d` into its root and steps; undefined for anything else (indexing, operators). */
+export function parseChain(expr: string): Chain | undefined {
+  const s = expr.trim();
+  const ident = /^[A-Za-z_]\w*/;
+  const root = ident.exec(s);
+  if (!root) {
+    return undefined;
+  }
+  let i = root[0].length;
+  const call = (): string | undefined | null => {
+    while (s[i] === " ") {
+      i++;
+    }
+    if (s[i] !== "(") {
+      return undefined;
+    }
+    const close = matchingCode(s, i);
+    if (close < 0) {
+      return null;
+    }
+    const args = s.slice(i + 1, close);
+    i = close + 1;
+    return args;
+  };
+  const chain: Chain = { root: root[0], steps: [] };
+  const rootArgs = call();
+  if (rootArgs === null) {
+    return undefined;
+  }
+  chain.rootArgs = rootArgs;
+  while (i < s.length) {
+    while (s[i] === " ") {
+      i++;
+    }
+    const op = s[i];
+    if (op !== "." && op !== ":") {
+      return i >= s.length ? chain : undefined;
+    }
+    i++;
+    while (s[i] === " ") {
+      i++;
+    }
+    const name = ident.exec(s.slice(i));
+    if (!name) {
+      return undefined;
+    }
+    i += name[0].length;
+    const args = call();
+    if (args === null || (op === ":" && args === undefined)) {
+      return undefined;
+    }
+    chain.steps.push({ op, name: name[0], args });
+  }
+  return chain;
+}
+
+/** Like matching(), for code: skips brackets inside strings. */
+function matchingCode(s: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"' || c === "'" || c === "`") {
+      const end = s.indexOf(c, i + 1);
+      if (end < 0) {
+        return -1;
+      }
+      i = end;
+    } else if (c === "(") {
+      depth++;
+    } else if (c === ")" && --depth === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** What calling or indexing a member gives. */
+function stepResult(db: RobloxTypes, member: RobloxMember, args: string | undefined): TypeRef | undefined {
+  const callable = member.kind === "method" || member.kind === "function";
+  if (callable !== (args !== undefined)) {
+    return undefined;
+  }
+  if (!callable) {
+    return typeRef(member.type);
+  }
+  const named = /^\s*["'](\w+)["']/.exec(args ?? "");
+  if (named && classArgMethods.has(member.name) && db.types.get(named[1])?.kind === "class") {
+    return { name: named[1] };
+  }
+  // A function returning several values: completions follow the first.
+  return typeRef(splitTop(stripParens(member.returns ?? ""), ",")[0]);
+}
+
+/** Follows a chain's steps from the type of its root. */
+export function resolveSteps(db: RobloxTypes, start: TypeRef | undefined, steps: ChainStep[]): TypeRef | undefined {
+  let cur = start;
+  for (const step of steps) {
+    if (!cur) {
+      return undefined;
+    }
+    const found = typeMembers(db, cur).find((m) => m.member.name === step.name);
+    cur = found ? stepResult(db, found.member, step.args) : undefined;
+  }
+  return cur;
+}
+
+/** The type a global gives, called or not. */
+export function globalType(db: RobloxTypes, name: string, args: string | undefined): TypeRef | undefined {
+  const g = db.globals.get(name);
+  return g ? stepResult(db, g, args) : undefined;
+}
+
+/** How a type is written in Lua: `Enum.KeyCode` for EnumKeyCode_INTERNAL, `Vector3` for the Vector3 global. */
+export function typeDisplayName(db: RobloxTypes, name: string): string {
+  if (!/^(?:global )?\w+$/.test(name)) {
+    // A whole type expression: rename the enum types inside it.
+    return name.replace(/\bEnum(\w+)\b/g, (whole) => typeDisplayName(db, whole));
+  }
+  const internal = /^Enum(\w+)_INTERNAL$/.exec(name);
+  if (internal) {
+    return `Enum.${internal[1]}`;
+  }
+  if (/^Enum\w+$/.test(name) && db.types.has(`${name}_INTERNAL`)) {
+    return `Enum.${name.slice(4)}`;
+  }
+  if (name === "ENUM_LIST") {
+    return "Enum";
+  }
+  return name.replace(/^global /, "");
+}
+
+/** The Roblox reference page for a member, when there is one. */
+export function memberDocUrl(db: RobloxTypes, owner: string, member: RobloxMember): string | undefined {
+  const base = "https://create.roblox.com/docs/reference/engine";
+  const internal = /^Enum(\w+)_INTERNAL$/.exec(owner);
+  if (internal) {
+    return `${base}/enums/${internal[1]}`;
+  }
+  if (owner === "ENUM_LIST") {
+    return `${base}/enums/${member.name}`;
+  }
+  const global = /^global (\w+)$/.exec(owner);
+  if (global) {
+    return /^[a-z]/.test(global[1]) ? `${base}/libraries/${global[1]}#${member.name}` : `${base}/datatypes/${global[1]}#${member.name}`;
+  }
+  let isClass = false;
+  for (let t = db.types.get(owner), n = 0; t && n < 50; t = t.superclass ? db.types.get(t.superclass) : undefined, n++) {
+    if (t.name === "Instance") {
+      isClass = true;
+    }
+  }
+  if (isClass) {
+    return `${base}/classes/${owner}#${member.name}`;
+  }
+  return db.types.has(owner) && !owner.startsWith("Enum") ? `${base}/datatypes/${owner}#${member.name}` : undefined;
+}
+
+/** Luau's standard libraries, which globalTypes.d.luau leaves to luau-lsp itself. */
+const luauLibraries = `
+declare math: {
+  pi: number, huge: number,
+  abs: (x: number) -> number, acos: (x: number) -> number, asin: (x: number) -> number, atan: (x: number) -> number,
+  atan2: (y: number, x: number) -> number, ceil: (x: number) -> number, clamp: (x: number, min: number, max: number) -> number,
+  cos: (x: number) -> number, cosh: (x: number) -> number, deg: (x: number) -> number, exp: (x: number) -> number,
+  floor: (x: number) -> number, fmod: (x: number, y: number) -> number, frexp: (x: number) -> (number, number),
+  ldexp: (s: number, e: number) -> number, lerp: (a: number, b: number, t: number) -> number, log: (x: number, base: number?) -> number,
+  log10: (x: number) -> number, map: (x: number, inMin: number, inMax: number, outMin: number, outMax: number) -> number,
+  max: (x: number, ...number) -> number, min: (x: number, ...number) -> number, modf: (x: number) -> (number, number),
+  noise: (x: number, y: number?, z: number?) -> number, pow: (x: number, y: number) -> number, rad: (x: number) -> number,
+  random: (m: number?, n: number?) -> number, randomseed: (seed: number) -> (), round: (x: number) -> number,
+  sign: (x: number) -> number, sin: (x: number) -> number, sinh: (x: number) -> number, sqrt: (x: number) -> number,
+  tan: (x: number) -> number, tanh: (x: number) -> number, isnan: (x: number) -> boolean, isinf: (x: number) -> boolean,
+  isfinite: (x: number) -> boolean,
+}
+declare string: {
+  byte: (s: string, i: number?, j: number?) -> ...number, char: (...number) -> string,
+  find: (s: string, pattern: string, init: number?, plain: boolean?) -> (number?, number?, ...string),
+  format: (format: string, ...any) -> string, gmatch: (s: string, pattern: string) -> () -> ...string,
+  gsub: (s: string, pattern: string, repl: string | { [string]: string } | (...string) -> string, n: number?) -> (string, number),
+  len: (s: string) -> number, lower: (s: string) -> string, match: (s: string, pattern: string, init: number?) -> ...string?,
+  pack: (format: string, ...any) -> string, packsize: (format: string) -> number, rep: (s: string, n: number, sep: string?) -> string,
+  reverse: (s: string) -> string, split: (s: string, separator: string?) -> { string }, sub: (s: string, i: number, j: number?) -> string,
+  unpack: (format: string, s: string, pos: number?) -> ...any, upper: (s: string) -> string,
+}
+declare table: {
+  clear: (t: { any }) -> (), clone: (t: { any }) -> { any }, concat: (t: { any }, sep: string?, i: number?, j: number?) -> string,
+  create: (count: number, value: any?) -> { any }, find: (t: { any }, value: any, init: number?) -> number?,
+  freeze: (t: { any }) -> { any }, insert: ((t: { any }, value: any) -> ()) & ((t: { any }, pos: number, value: any) -> ()),
+  isfrozen: (t: { any }) -> boolean, maxn: (t: { any }) -> number, move: (src: { any }, a: number, b: number, t: number, dst: { any }?) -> { any },
+  pack: (...any) -> { n: number, [number]: any }, remove: (t: { any }, pos: number?) -> any?,
+  sort: (t: { any }, comp: ((a: any, b: any) -> boolean)?) -> (), unpack: (t: { any }, i: number?, j: number?) -> ...any,
+}
+declare os: {
+  clock: () -> number, date: (format: string?, time: number?) -> string | { [string]: any },
+  difftime: (t2: number, t1: number?) -> number, time: (t: { [string]: any }?) -> number,
+}
+declare coroutine: {
+  close: (co: thread) -> (boolean, any?), create: (f: (...any) -> ...any) -> thread, isyieldable: () -> boolean,
+  resume: (co: thread, ...any) -> (boolean, ...any), running: () -> thread, status: (co: thread) -> string,
+  wrap: (f: (...any) -> ...any) -> (...any) -> ...any, yield: (...any) -> ...any,
+}
+declare bit32: {
+  arshift: (n: number, i: number) -> number, band: (...number) -> number, bnot: (n: number) -> number, bor: (...number) -> number,
+  btest: (...number) -> boolean, bxor: (...number) -> number, byteswap: (n: number) -> number, countlz: (n: number) -> number,
+  countrz: (n: number) -> number, extract: (n: number, field: number, width: number?) -> number, lrotate: (n: number, i: number) -> number,
+  lshift: (n: number, i: number) -> number, replace: (n: number, v: number, field: number, width: number?) -> number,
+  rrotate: (n: number, i: number) -> number, rshift: (n: number, i: number) -> number,
+}
+declare buffer: {
+  create: (size: number) -> buffer, fromstring: (str: string) -> buffer, tostring: (b: buffer) -> string, len: (b: buffer) -> number,
+  copy: (target: buffer, targetOffset: number, source: buffer, sourceOffset: number?, count: number?) -> (),
+  fill: (b: buffer, offset: number, value: number, count: number?) -> (),
+  readi8: (b: buffer, offset: number) -> number, readu8: (b: buffer, offset: number) -> number,
+  readi16: (b: buffer, offset: number) -> number, readu16: (b: buffer, offset: number) -> number,
+  readi32: (b: buffer, offset: number) -> number, readu32: (b: buffer, offset: number) -> number,
+  readf32: (b: buffer, offset: number) -> number, readf64: (b: buffer, offset: number) -> number,
+  writei8: (b: buffer, offset: number, value: number) -> (), writeu8: (b: buffer, offset: number, value: number) -> (),
+  writei16: (b: buffer, offset: number, value: number) -> (), writeu16: (b: buffer, offset: number, value: number) -> (),
+  writei32: (b: buffer, offset: number, value: number) -> (), writeu32: (b: buffer, offset: number, value: number) -> (),
+  writef32: (b: buffer, offset: number, value: number) -> (), writef64: (b: buffer, offset: number, value: number) -> (),
+  readstring: (b: buffer, offset: number, count: number) -> string, writestring: (b: buffer, offset: number, value: string, count: number?) -> (),
+  readbits: (b: buffer, bitOffset: number, bitCount: number) -> number, writebits: (b: buffer, bitOffset: number, bitCount: number, value: number) -> (),
+}
+declare vector: {
+  zero: vector, one: vector,
+  create: (x: number, y: number, z: number) -> vector, magnitude: (v: vector) -> number, normalize: (v: vector) -> vector,
+  cross: (a: vector, b: vector) -> vector, dot: (a: vector, b: vector) -> number, angle: (a: vector, b: vector, axis: vector?) -> number,
+  floor: (v: vector) -> vector, ceil: (v: vector) -> vector, abs: (v: vector) -> vector, sign: (v: vector) -> vector,
+  clamp: (v: vector, min: vector, max: vector) -> vector, max: (...vector) -> vector, min: (...vector) -> vector,
+}
+declare function print(...: any)
+declare function error(message: any, level: number?)
+declare function assert<T>(value: T, message: string?): T
+declare function type(value: any): string
+declare function typeof(value: any): string
+declare function tostring(value: any): string
+declare function tonumber(value: any, base: number?): number?
+declare function pairs(t: { [any]: any })
+declare function ipairs(t: { any })
+declare function next(t: { [any]: any }, index: any?)
+declare function select(index: number | "#", ...: any): any
+declare function pcall(f: (...any) -> ...any, ...: any): (boolean, ...any)
+declare function xpcall(f: (...any) -> ...any, handler: (err: any) -> any, ...: any): (boolean, ...any)
+declare function setmetatable<T>(t: T, mt: { [any]: any }?): T
+declare function getmetatable(t: any): { [any]: any }?
+declare function rawget(t: { [any]: any }, key: any): any
+declare function rawset(t: { [any]: any }, key: any, value: any)
+declare function rawequal(a: any, b: any): boolean
+declare function rawlen(t: { [any]: any } | string): number
+declare function unpack(t: { any }, i: number?, j: number?): ...any
+declare function require(module: ModuleScript | string): any
+declare function newproxy(addMetatable: boolean?): any
+declare function gcinfo(): number
+`;
 
 export interface ModuleMember {
   name: string;
