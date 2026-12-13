@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
 
 - IntelliSense for members, as deep as you go: `RunService.Heartbeat:` offers `Connect`, `Once` and `Wait` with the callback's arguments, and chains are followed through properties, method results (`game:GetService("Players")`, `Instance.new("Part")`), locals assigned from them and typed locals and parameters. Module, Service, Controller and package locals offer the functions, methods and fields their module returns, with parameters and doc comments.
 - IntelliSense for globals: `Enum.` and `Enum.KeyCode.`, `game`, `workspace`, datatypes such as `Vector3` and `CFrame`, `task`, and Luau's libraries (`math`, `string`, `table`, …). Plain words offer the file's locals and functions and these globals.
