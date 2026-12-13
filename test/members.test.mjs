@@ -30,8 +30,10 @@ const write = (dir, rel, text = "") => {
   writeFileSync(join(dir, rel), text);
 };
 
-// The paths are worked out when the module loads, so point HOME at the fixture first.
+// The paths are worked out when the module loads, so point the home folder at the fixture first
+// (os.homedir() reads HOME on macOS and Linux, USERPROFILE on Windows).
 process.env.HOME = home;
+process.env.USERPROFILE = home;
 const require = createRequire(import.meta.url);
 const { MacroCompletionProvider } = require(out);
 const mock = require("./vscode-mock.cjs");
