@@ -2,7 +2,7 @@
   "name": "chainlink-vscode",
   "displayName": "ChainLink",
   "description": "ChainLink for VS Code: install the ChainLink CLI, lint Luau with chainlink check, run the Studio sync server, manage tools and packages, upload assets to Roblox, and preview GUIs, FBX models, animations, textures and particle effects with blade.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "sawblade-entertainment",
   "license": "MIT",
   "repository": {

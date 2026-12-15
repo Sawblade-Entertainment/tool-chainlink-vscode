@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
 - Preview animations with `blade animate`: a clip (`*.clip.json`) poses the rig beside it (`*.rig.json`) as a filmstrip of 1–8 moments, from any view, with a wireframe on request; a rig on its own shows its rest pose. Pick another clip (or rig) in the folder from the toolbar. **Play** runs the clip at 30 fps, looped without a seam as Roblox loops it. The footer gives the clip's length, looping, priority, joints, keys and markers, and the warnings are `blade animate check`'s (loops that snap, short-way turns, joints past their limits, keys for missing joints, markers outside the clip).
 - Preview texture specs (`tools/textures/*.json`) with `blade texture render`: every set on 3x3 tiles, a sphere and a Block part with the set as its MaterialVariant, lit or one map at a time, with `blade texture check`'s warnings (seams, half-metal, colors out of range).
