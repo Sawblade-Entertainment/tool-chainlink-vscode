@@ -249,6 +249,169 @@ test("bladeKindOf tells GUIs from models", () => {
   assert.equal(lib.bladeKindOf("/a/place.rbxl"), undefined);
 });
 
+test("bladeKindOf finds clips, rigs and specs where blade check looks", () => {
+  assert.equal(lib.bladeKindOf("/g/art/Walk.clip.json"), "animate");
+  assert.equal(lib.bladeKindOf("/g/art/Bulwark.rig.json"), "animate");
+  assert.equal(lib.bladeKindOf("/g/art/rig.json"), "animate");
+  assert.equal(lib.bladeKindOf("/g/tools/textures/floor.json"), "texture");
+  assert.equal(lib.bladeKindOf("C:\\g\\tools\\vfx\\boom.json"), "vfx");
+  assert.equal(lib.bladeKindOf("/g/tools/textures/old/floor.json"), undefined);
+  assert.equal(lib.bladeKindOf("/g/art/Bulwark.json"), undefined);
+  assert.equal(lib.bladeAnimateRole("/g/art/Walk.clip.json"), "clip");
+  assert.equal(lib.bladeAnimateRole("/g/art/Walker.RIG.json"), "rig");
+  assert.equal(lib.bladeAnimateRole("/g/art/walker.json"), undefined);
+  assert.ok(lib.bladeOpensInPanel("/g/art/Walk.clip.json", "animate"));
+  assert.ok(lib.bladeOpensInPanel("/g/Hud.story.luau", "ui"));
+  assert.ok(!lib.bladeOpensInPanel("/g/hud.rbxmx", "ui"));
+  assert.ok(!lib.bladeOpensInPanel("/g/rig.fbx", "model"));
+});
+
+test("bladeJsonKind tells a spec, rig or clip by its fields", () => {
+  assert.deepEqual(lib.bladeJsonKind('{"studs": 4, "materials": {"planks": {}}}'), { kind: "texture" });
+  assert.deepEqual(lib.bladeJsonKind('{"emitters": {"flash": {}}}'), { kind: "vfx" });
+  assert.deepEqual(lib.bladeJsonKind('{"flipbooks": {"smoke": {}}}'), { kind: "vfx" });
+  assert.deepEqual(lib.bladeJsonKind('{"model": "walker.fbx", "joints": {"Head": {"parent": "Torso"}}}'), { kind: "animate", role: "rig" });
+  assert.deepEqual(lib.bladeJsonKind('{"loop": true, "joints": {"Head": [{"time": 0}]}}'), { kind: "animate", role: "clip" });
+  assert.equal(lib.bladeJsonKind('{"name": "package"}'), undefined);
+  assert.equal(lib.bladeJsonKind("[1, 2]"), undefined);
+  assert.equal(lib.bladeJsonKind("{ not json"), undefined);
+});
+
+test("bladeAnimateArgs poses a rig at rest, by a clip, or at a player's frames", () => {
+  const o = { view: "front", frames: 3, wire: false };
+  assert.deepEqual(lib.bladeAnimateArgs("w.rig.json", undefined, "o.png", o), ["animate", "render", "w.rig.json", "-o", "o.png", "-json", "-view", "front"]);
+  assert.deepEqual(lib.bladeAnimateArgs("w.rig.json", "walk.clip.json", "o.png", { ...o, view: "nope", wire: true }), [
+    "animate", "render", "w.rig.json", "walk.clip.json", "-o", "o.png", "-json", "-view", "iso", "-frames", "3", "-wire",
+  ]);
+  assert.deepEqual(lib.bladeAnimateArgs("w.rig.json", "walk.clip.json", "o.png", o, { times: [0, 0.033], size: 360 }), [
+    "animate", "render", "w.rig.json", "walk.clip.json", "-o", "o.png", "-json", "-view", "front", "-time", "0,0.033", "-size", "360",
+  ]);
+});
+
+test("dropRepeatedWarnings drops a render's warnings a check already gave", () => {
+  const check = ["the clip keys Tail, which the rig has no joint for, so it moves nothing in the game: rename the keys"];
+  const render = ["the clip keys Tail, which the rig has no joint for, so it doesn't move (joints: Head)", "nothing to draw"];
+  assert.deepEqual(lib.dropRepeatedWarnings(render, check), ["nothing to draw"]);
+  assert.deepEqual(lib.dropRepeatedWarnings(render, []), render);
+});
+
+test("bladeAnimateFiles lists a folder's rigs and clips", () => {
+  assert.deepEqual(lib.bladeAnimateFiles(["walk.clip.json", "Bulwark.rig.json", "Bulwark.fbx", "idle.clip.json", "rig.json"]), {
+    rigs: ["Bulwark.rig.json", "rig.json"],
+    clips: ["idle.clip.json", "walk.clip.json"],
+  });
+});
+
+// Captured from `blade animate info RIG CLIP -json` (blade v0.2.18), trimmed.
+test("parseBladeAnimateInfo sums up a clip, or a rig at rest", () => {
+  const rig = {
+    file: "anim/walker.rig.json", root: "Torso",
+    joints: [{ name: "Head" }, { name: "LeftArm" }, { name: "LeftLeg" }, { name: "RightArm" }, { name: "RightLeg" }],
+    meshes: [{}, {}, {}, {}, {}, {}], warnings: [],
+  };
+  const clip = {
+    file: "anim/walk.clip.json", name: "Walk", source: "json", length: 1, loop: true, priority: "Movement", keys: 15,
+    joints: [{}, {}, {}, {}, {}], markers: [{ time: 0, name: "Step" }, { time: 0.5, name: "Step" }], warnings: [{ kind: "x", message: "clip warning" }],
+  };
+  assert.deepEqual(lib.parseBladeAnimateInfo(JSON.stringify({ rig, clip })), {
+    stats: "Walk  ·  1s  ·  loops  ·  Movement  ·  5 joints  ·  15 keys  ·  2 markers",
+    warnings: ["clip warning"], problems: [], length: 1, loop: true,
+  });
+  assert.deepEqual(lib.parseBladeAnimateInfo(JSON.stringify({ rig })), {
+    stats: "Rest pose  ·  5 joints  ·  6 meshes  ·  root Torso", warnings: [], problems: [],
+  });
+  assert.equal(lib.parseBladeAnimateInfo(JSON.stringify({ rig, clip: { ...clip, loop: false, length: 0.25, markers: [] } })).stats, "Walk  ·  0.25s  ·  plays once  ·  Movement  ·  5 joints  ·  15 keys");
+});
+
+// Captured from `blade animate check`, `blade texture check` and `blade vfx check` with -json (blade v0.2.18).
+test("parseBladeCheckWarnings reads the messages of a check's warnings", () => {
+  const animate = `{"rig":"anim/walker.rig.json","clip":"Faulty","length":1,"loop":true,"frames":33,"ok":false,"warnings":[{"kind":"missing_joint","joints":["Tail"],"message":"the clip keys Tail, which the rig has no joint for"},{"kind":"loop_seam","joints":["LeftLeg"],"time":1,"amount":20,"message":"the clip loops, but its last pose (at 1s) isn't its first"}],"notes":[]}`;
+  assert.deepEqual(lib.parseBladeCheckWarnings(animate), ["the clip keys Tail, which the rig has no joint for", "the clip loops, but its last pose (at 1s) isn't its first"]);
+  assert.throws(() => lib.parseBladeCheckWarnings("", `{"error":"read walk.clip.json: unexpected end of JSON input"}`), /unexpected end/);
+});
+
+test("parseBladeTextureCheck lists a spec's sets", () => {
+  const out = `{"sets":[{"name":"flagstone","studs":4,"maps":[{"map":"color","width":1024,"height":1024,"mean":"#747560","uniform":false},{"map":"metalness","width":4,"height":4,"mean":0,"uniform":true}],"missing":[]},{"name":"planks","studs":4,"maps":[{"map":"color","width":1024,"height":1024}],"missing":["normal"]}],"ok":false,"warnings":[{"kind":"grey_metalness","set":"planks","map":"metalness","amount":1,"message":"planks's metalness map: it is 0.502 everywhere"}],"notes":[]}`;
+  assert.deepEqual(lib.parseBladeTextureCheck(out), {
+    stats: "2 sets: flagstone, planks  ·  4 studs a tile  ·  1024 px",
+    warnings: ["planks's metalness map: it is 0.502 everywhere"],
+    problems: ["planks: no normal map"],
+  });
+});
+
+test("parseBladeVfxCheck says how long an effect lasts and what it fires", () => {
+  const out = `{"effect":"explosion","duration":1.9,"emitters":[{"name":"flash","texture":"flash","layout":"Grid4x4","mode":"OneShot","particles":1,"peak":1},{"name":"smoke","texture":"smoke","layout":"Grid4x4","mode":"OneShot","particles":8,"peak":8}],"ok":true,"warnings":[],"notes":[]}`;
+  assert.deepEqual(lib.parseBladeVfxCheck(out), { stats: "explosion  ·  1.9s  ·  2 emitters  ·  9 particles", warnings: [], problems: [], length: 1.9, loop: false });
+});
+
+test("bladeTextureArgs and bladeVfxArgs pass swatches, shading, backdrops and views", () => {
+  assert.deepEqual(lib.bladeTextureArgs("t.json", "o.png", { swatches: ["sphere", "nope", "cube"], shading: "normal" }), [
+    "texture", "render", "t.json", "-o", "o.png", "-json", "-size", "384", "-swatch", "sphere,cube", "-shading", "normal",
+  ]);
+  assert.deepEqual(lib.bladeTextureArgs("t.json", "o.png", { swatches: [], shading: "lit" }, 256), ["texture", "render", "t.json", "-o", "o.png", "-json", "-size", "256"]);
+  const fx = { view: "side", backdrops: ["day"], flipbooks: false };
+  assert.deepEqual(lib.bladeVfxArgs("fx.json", "o.png", fx), ["vfx", "render", "fx.json", "-o", "o.png", "-json", "-view", "side", "-backdrop", "day"]);
+  assert.deepEqual(lib.bladeVfxArgs("fx.json", "o.png", { ...fx, flipbooks: true }), ["vfx", "render", "fx.json", "-o", "o.png", "-json", "-flipbooks"]);
+  assert.deepEqual(lib.bladeVfxArgs("fx.json", "o.png", { ...fx, view: "?" }, { times: [0, 0.033], backdrop: "dark", size: 320 }), [
+    "vfx", "render", "fx.json", "-o", "o.png", "-json", "-view", "front", "-backdrop", "dark", "-time", "0,0.033", "-size", "320",
+  ]);
+});
+
+test("bladeStripPlan plays a looped clip without its end, and an effect to its end", () => {
+  const loop = lib.bladeStripPlan(1, true, ["iso"], { fps: 30, workers: 2 });
+  assert.equal(loop.times.length, 30);
+  assert.equal(loop.times.at(-1), 0.967);
+  assert.equal(loop.length, 1);
+  assert.deepEqual(loop.tasks.flatMap((t) => t.times), loop.times);
+  assert.equal(loop.tasks.length, 4);
+  const once = lib.bladeStripPlan(1.9, false, ["dark", "day"], { fps: 30, workers: 2 });
+  assert.equal(once.times.length, 58);
+  assert.equal(once.times.at(-1), 1.9);
+  assert.deepEqual([...new Set(once.tasks.map((t) => t.row))], ["dark", "day"]);
+  assert.deepEqual(once.tasks.filter((t) => t.row === "day").flatMap((t) => t.times), once.times);
+  // Long clips are cut short at maxFrames.
+  const long = lib.bladeStripPlan(20, true, ["iso"], { fps: 30, maxFrames: 240 });
+  assert.equal(long.times.length, 240);
+  assert.equal(long.length, 7.967);
+  assert.deepEqual(lib.bladeStripRects(3, 320), [[0, 0, 320, 320], [322, 0, 320, 320], [644, 0, 320, 320]]);
+});
+
+// Captured from `blade check -json` (blade v0.2.18), trimmed.
+test("parseBladeCheck reads findings, and throws when there's nothing to check", () => {
+  const out = `{"paths":["."],"checked":{"stories":0,"devices":5,"clips":2,"texture_specs":1,"texture_sets":0,"vfx_specs":1},"ok":false,"counts":{"stale":1,"warning":1},"findings":[{"level":"stale","check":"texture","files":["tools/textures/floor.json"],"message":"the maps of flagstone, planks (6 files) aren't built yet","command":"blade texture build tools/textures/floor.json"},{"level":"warning","check":"animate","files":["anim/faulty.clip.json"],"kind":"loop_seam","time":1,"message":"the clip loops, but its last pose isn't its first","command":"blade animate check anim/walker.rig.json anim/faulty.clip.json"},{"level":"warning","check":"ui","files":["client/Hud.story.luau"],"devices":["phone","console"],"message":"Hud/Buy is small"}]}`;
+  const err = `{"error":"blade check failed on 1 finding(s): errors or stale files"}`;
+  const r = lib.parseBladeCheck(out, err);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.counts, { stale: 1, warning: 1 });
+  assert.equal(r.checked.clips, 2);
+  assert.deepEqual(r.findings[0], {
+    level: "stale", check: "texture", files: ["tools/textures/floor.json"], devices: [], kind: undefined, time: undefined,
+    message: "the maps of flagstone, planks (6 files) aren't built yet", command: "blade texture build tools/textures/floor.json",
+  });
+  assert.equal(r.findings[1].time, 1);
+  assert.deepEqual(r.findings[2].devices, ["phone", "console"]);
+  assert.throws(() => lib.parseBladeCheck("", `{"error":"found nothing to check in .: blade check looks for Vide stories"}`), /found nothing to check/);
+});
+
+test("bladeCheckGroupOf says which check covers a saved file", () => {
+  assert.equal(lib.bladeCheckGroupOf("client/Hud.story.luau"), "ui");
+  assert.equal(lib.bladeCheckGroupOf("art/bulwark/Walk.clip.json"), "animate");
+  assert.equal(lib.bladeCheckGroupOf("art/bulwark/Bulwark.rig.json"), "animate");
+  assert.equal(lib.bladeCheckGroupOf("tools/textures/floor.json"), "texture");
+  assert.equal(lib.bladeCheckGroupOf("assets/textures/floor/planks_color.png"), "texture");
+  assert.equal(lib.bladeCheckGroupOf("tools\\vfx\\boom.json"), "vfx");
+  assert.equal(lib.bladeCheckGroupOf("tools/prefabs/town.luau"), "world");
+  assert.equal(lib.bladeCheckGroupOf("prefab/Town.rbxmx"), "world");
+  assert.equal(lib.bladeCheckGroupOf("shared/Config.luau"), undefined);
+  assert.equal(lib.bladeCheckGroupOf("tools/textures/lib/noise.json"), undefined);
+});
+
+test("splitBladeCommand splits a command blade printed, quotes and all", () => {
+  assert.deepEqual(lib.splitBladeCommand("blade texture build tools/textures/floor.json"), ["blade", "texture", "build", "tools/textures/floor.json"]);
+  assert.deepEqual(lib.splitBladeCommand("blade animate check rig.json 'my clips/walk.clip.json'"), ["blade", "animate", "check", "rig.json", "my clips/walk.clip.json"]);
+  assert.deepEqual(lib.splitBladeCommand(`blade vfx build "it's \\"here\\".json"`), ["blade", "vfx", "build", 'it\'s "here".json']);
+});
+
 test("usedModulePaths finds module paths, not services, packages or comments", () => {
   const src = [
     'local Players = use "Players"',

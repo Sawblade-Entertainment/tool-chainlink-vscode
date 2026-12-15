@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Preview animations with `blade animate`: a clip (`*.clip.json`) poses the rig beside it (`*.rig.json`) as a filmstrip of 1–8 moments, from any view, with a wireframe on request; a rig on its own shows its rest pose. Pick another clip (or rig) in the folder from the toolbar. **Play** runs the clip at 30 fps, looped without a seam as Roblox loops it. The footer gives the clip's length, looping, priority, joints, keys and markers, and the warnings are `blade animate check`'s (loops that snap, short-way turns, joints past their limits, keys for missing joints, markers outside the clip).
+- Preview texture specs (`tools/textures/*.json`) with `blade texture render`: every set on 3x3 tiles, a sphere and a Block part with the set as its MaterialVariant, lit or one map at a time, with `blade texture check`'s warnings (seams, half-metal, colors out of range).
+- Preview effect specs (`tools/vfx/*.json`) with `blade vfx render`: a filmstrip on a night and a daylight sky beside a 5-stud character, from the front, side, top or low, or the flipbook sheets. **Play** runs the effect from when it fires until its last particle dies. The footer gives its length, emitters and particles, and the warnings are `blade vfx check`'s (particles that pop, too many particles, static flipbooks).
+- A rig, clip or spec outside those names and folders previews too, told apart by what it holds.
+- **ChainLink: Run blade Checks** runs `blade check` over the project (blade ui on its stories, blade world on its prefabs and builders, blade animate on its clips, blade texture and blade vfx on their specs) and lists what it finds in the Problems panel. A stale file (maps, flipbooks, a MaterialVariant or a baked effect that isn't what its spec makes now) has a quick fix that runs the blade command that remakes it. Once a project has been checked, saving a story, clip, rig, spec or builder checks that kind again.
+
 ## 0.1.3
 
 - IntelliSense for members, as deep as you go: `RunService.Heartbeat:` offers `Connect`, `Once` and `Wait` with the callback's arguments, and chains are followed through properties, method results (`game:GetService("Players")`, `Instance.new("Part")`), locals assigned from them and typed locals and parameters. Module, Service, Controller and package locals offer the functions, methods and fields their module returns, with parameters and doc comments.

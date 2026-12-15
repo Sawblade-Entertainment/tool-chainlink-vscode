@@ -1568,9 +1568,13 @@ export function projectUsesBlade(chain: Pick<ChainToml, "tools"> | undefined): b
   return !!chain?.tools.some((t) => t.alias.toLowerCase() === "blade" || t.repo.toLowerCase().split("/")[1] === "blade");
 }
 
-export type BladePreviewKind = "ui" | "model";
+export type BladePreviewKind = "ui" | "model" | "animate" | "texture" | "vfx";
 
-/** What blade can preview in a file: a GUI (.rbxmx, a Vide story) or a model (.fbx). */
+/**
+ * What blade can preview in a file: a GUI (.rbxmx, a Vide story), a model (.fbx), an animation
+ * (a clip, *.clip.json, or a rig, *.rig.json), a texture spec (a .json in tools/textures/) or an
+ * effect spec (a .json in tools/vfx/), found where `blade check` looks for them.
+ */
 export function bladeKindOf(file: string): BladePreviewKind | undefined {
   const lower = file.toLowerCase();
   if (lower.endsWith(".fbx")) {
@@ -1578,6 +1582,58 @@ export function bladeKindOf(file: string): BladePreviewKind | undefined {
   }
   if (lower.endsWith(".rbxmx") || isStoryFile(lower)) {
     return "ui";
+  }
+  if (bladeAnimateRole(lower)) {
+    return "animate";
+  }
+  if (/[\\/]tools[\\/]textures[\\/][^\\/]+\.json$/.test(lower)) {
+    return "texture";
+  }
+  if (/[\\/]tools[\\/]vfx[\\/][^\\/]+\.json$/.test(lower)) {
+    return "vfx";
+  }
+  return undefined;
+}
+
+/** Whether a preview of the file opens beside it as a panel (files you edit) rather than as its editor. */
+export function bladeOpensInPanel(file: string, kind: BladePreviewKind): boolean {
+  return kind === "animate" || kind === "texture" || kind === "vfx" || isStoryFile(file);
+}
+
+/** A rig (*.rig.json, rig.json) or a clip (*.clip.json) by its name, as blade check pairs them. */
+export function bladeAnimateRole(file: string): "rig" | "clip" | undefined {
+  const base = file.split(/[\\/]/).pop()!.toLowerCase();
+  if (base === "rig.json" || base.endsWith(".rig.json")) {
+    return "rig";
+  }
+  return base.endsWith(".clip.json") ? "clip" : undefined;
+}
+
+/**
+ * What a blade JSON file is by its fields, for one named neither as blade check names them nor in
+ * its folders: a texture spec has materials, an effect spec emitters or flipbooks, a rig a model
+ * and joints, a clip joints of keys.
+ */
+export function bladeJsonKind(text: string): { kind: "animate" | "texture" | "vfx"; role?: "rig" | "clip" } | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as Record<string, unknown>;
+  const isMap = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v);
+  if (isMap(obj.materials)) {
+    return { kind: "texture" };
+  }
+  if (isMap(obj.emitters) || isMap(obj.flipbooks)) {
+    return { kind: "vfx" };
+  }
+  if (isMap(obj.joints)) {
+    return { kind: "animate", role: typeof obj.model === "string" ? "rig" : "clip" };
   }
   return undefined;
 }
@@ -1954,4 +2010,363 @@ export function parseBladeModelInfo(stdout: string, stderr = ""): BladeModelSumm
     problems,
     warnings: Array.isArray(raw.warnings) ? raw.warnings.filter((w: unknown) => typeof w === "string") : [],
   };
+}
+
+/** A summary of what a preview shows, beside its image: a line for the footer and what's wrong. */
+export interface BladeSummary {
+  stats: string;
+  warnings: string[];
+  problems: string[];
+  length?: number; // seconds a clip or effect lasts, for playing it
+  loop?: boolean; // a looped clip: its end is its start again
+}
+
+/**
+ * The warnings of extra that known doesn't already say: a render and a check can report the same
+ * thing in other words ("the clip keys Tail, which the rig has no joint for, so …"), so warnings
+ * that open the same way, up to the first comma or colon, are one.
+ */
+export function dropRepeatedWarnings(extra: string[], known: string[]): string[] {
+  const opening = (w: string) => w.split(/[,:]/)[0].trim().toLowerCase();
+  const said = new Set(known.map(opening));
+  return extra.filter((w) => !said.has(opening(w)));
+}
+
+/** The messages of blade's warnings: strings, or objects with a message. */
+export function bladeMessages(list: unknown): string[] {
+  const out: string[] = [];
+  for (const w of Array.isArray(list) ? list : []) {
+    if (typeof w === "string") {
+      out.push(w);
+    } else if (typeof w?.message === "string") {
+      out.push(w.message);
+    }
+  }
+  return out;
+}
+
+const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+const seconds = (n: number) => `${+n.toFixed(3)}s`;
+
+// ---------- blade animate ----------
+
+export const bladeAnimateViews = ["iso", "front", "back", "left", "right", "top"] as const;
+/** Moments a still filmstrip of a clip shows. */
+export const bladeAnimateFrames = [1, 3, 5, 8] as const;
+
+export interface BladeAnimateOptions {
+  view: string;
+  frames: number;
+  wire: boolean;
+}
+
+/**
+ * Arguments for `blade animate render`: a rig at rest, or posed by a clip at frames moments, or
+ * (for playing) at the given times and size.
+ */
+export function bladeAnimateArgs(rig: string, clip: string | undefined, out: string, opts: BladeAnimateOptions, frame?: { times: number[]; size: number }): string[] {
+  const args = ["animate", "render", rig, ...(clip ? [clip] : []), "-o", out, "-json"];
+  args.push("-view", (bladeAnimateViews as readonly string[]).includes(opts.view) ? opts.view : "iso");
+  if (frame) {
+    args.push("-time", frame.times.join(","), "-size", String(frame.size));
+  } else if (clip && (bladeAnimateFrames as readonly number[]).includes(opts.frames)) {
+    args.push("-frames", String(opts.frames));
+  }
+  if (opts.wire) {
+    args.push("-wire");
+  }
+  return args;
+}
+
+/** The rigs and clips among a folder's files, sorted, as blade check pairs them. */
+export function bladeAnimateFiles(names: string[]): { rigs: string[]; clips: string[] } {
+  const sorted = [...names].sort((a, b) => a.localeCompare(b));
+  return {
+    rigs: sorted.filter((n) => bladeAnimateRole(n) === "rig"),
+    clips: sorted.filter((n) => bladeAnimateRole(n) === "clip"),
+  };
+}
+
+/** The footer of an animation preview, from `blade animate info -json`: the clip's, or the rig's at rest. */
+export function parseBladeAnimateInfo(stdout: string, stderr = ""): BladeSummary {
+  const raw = parseBladeJson(stdout, stderr);
+  const rig = raw.rig ?? {};
+  const clip = raw.clip;
+  const warnings = [...bladeMessages(rig.warnings), ...bladeMessages(clip?.warnings)];
+  const joints = Array.isArray(rig.joints) ? rig.joints.length : 0;
+  if (!clip) {
+    const meshes = Array.isArray(rig.meshes) ? rig.meshes.length : 0;
+    const root = typeof rig.root === "string" && rig.root ? `  ·  root ${rig.root}` : "";
+    return { stats: `Rest pose  ·  ${plural(joints, "joint")}  ·  ${plural(meshes, "mesh", "meshes")}${root}`, warnings, problems: [] };
+  }
+  const length = Number(clip.length) || 0;
+  const loop = clip.loop !== false;
+  const parts = [
+    typeof clip.name === "string" && clip.name ? clip.name : "Clip",
+    seconds(length),
+    loop ? "loops" : "plays once",
+    ...(typeof clip.priority === "string" && clip.priority ? [clip.priority] : []),
+    plural(Array.isArray(clip.joints) ? clip.joints.length : 0, "joint"),
+    plural(Number(clip.keys) || 0, "key"),
+  ];
+  const markers = Array.isArray(clip.markers) ? clip.markers.length : 0;
+  if (markers > 0) {
+    parts.push(plural(markers, "marker"));
+  }
+  return { stats: parts.join("  ·  "), warnings, problems: [], length, loop };
+}
+
+/** The warnings of `blade animate check`, `blade texture check` or `blade vfx check` with -json. */
+export function parseBladeCheckWarnings(stdout: string, stderr = ""): string[] {
+  return bladeMessages(parseBladeJson(stdout, stderr).warnings);
+}
+
+// ---------- blade texture ----------
+
+export const bladeTextureSwatches = ["plane", "sphere", "cube"] as const;
+export const bladeTextureShadings = ["lit", "color", "normal", "roughness", "metalness"] as const;
+
+export interface BladeTextureOptions {
+  swatches: string[]; // empty means blade's default (plane)
+  shading: string;
+}
+
+/** Arguments for `blade texture render`: each set a row, each swatch a column. */
+export function bladeTextureArgs(spec: string, out: string, opts: BladeTextureOptions, size = 384): string[] {
+  const args = ["texture", "render", spec, "-o", out, "-json", "-size", String(size)];
+  const swatches = opts.swatches.filter((s) => (bladeTextureSwatches as readonly string[]).includes(s));
+  if (swatches.length > 0) {
+    args.push("-swatch", swatches.join(","));
+  }
+  if (opts.shading && opts.shading !== "lit" && (bladeTextureShadings as readonly string[]).includes(opts.shading)) {
+    args.push("-shading", opts.shading);
+  }
+  return args;
+}
+
+/** A texture preview's summary, from `blade texture check -json`: its sets, their tile and map size. */
+export function parseBladeTextureCheck(stdout: string, stderr = ""): BladeSummary {
+  const raw = parseBladeJson(stdout, stderr);
+  const sets: any[] = Array.isArray(raw.sets) ? raw.sets : [];
+  const names = sets.map((s) => String(s?.name ?? "")).filter(Boolean);
+  const studs = [...new Set(sets.map((s) => Number(s?.studs)).filter((n) => n > 0))];
+  const sizes = [...new Set(sets.flatMap((s) => (Array.isArray(s?.maps) ? s.maps : [])).map((m: any) => Number(m?.width)).filter((n) => n > 4))];
+  const parts = [`${plural(names.length, "set")}${names.length ? `: ${names.join(", ")}` : ""}`];
+  if (studs.length > 0) {
+    parts.push(`${studs.join(", ")} studs a tile`);
+  }
+  if (sizes.length > 0) {
+    parts.push(`${Math.max(...sizes)} px`);
+  }
+  const problems = sets.flatMap((s) => (Array.isArray(s?.missing) && s.missing.length > 0 ? [`${s.name}: no ${s.missing.join(", ")} map`] : []));
+  return { stats: parts.join("  ·  "), warnings: bladeMessages(raw.warnings), problems };
+}
+
+// ---------- blade vfx ----------
+
+export const bladeVfxViews = ["front", "side", "top", "low"] as const;
+export const bladeVfxBackdrops = ["dark", "day"] as const;
+
+export interface BladeVfxOptions {
+  view: string;
+  backdrops: string[]; // empty means blade's default (dark, day)
+  flipbooks: boolean; // draw the flipbook sheets instead of the effect
+}
+
+/** Arguments for `blade vfx render`: a filmstrip on each backdrop, or (for playing) one backdrop at the given times. */
+export function bladeVfxArgs(spec: string, out: string, opts: BladeVfxOptions, frame?: { times: number[]; backdrop: string; size: number }): string[] {
+  const args = ["vfx", "render", spec, "-o", out, "-json"];
+  if (opts.flipbooks && !frame) {
+    return [...args, "-flipbooks"];
+  }
+  args.push("-view", (bladeVfxViews as readonly string[]).includes(opts.view) ? opts.view : "front");
+  if (frame) {
+    args.push("-backdrop", frame.backdrop, "-time", frame.times.join(","), "-size", String(frame.size));
+    return args;
+  }
+  const backdrops = opts.backdrops.filter((b) => (bladeVfxBackdrops as readonly string[]).includes(b));
+  if (backdrops.length > 0) {
+    args.push("-backdrop", backdrops.join(","));
+  }
+  return args;
+}
+
+/** An effect preview's summary, from `blade vfx check -json`: how long it lasts and what it fires. */
+export function parseBladeVfxCheck(stdout: string, stderr = ""): BladeSummary {
+  const raw = parseBladeJson(stdout, stderr);
+  const emitters: any[] = Array.isArray(raw.emitters) ? raw.emitters : [];
+  const length = Number(raw.duration) || 0;
+  const particles = emitters.reduce((n, e) => n + (Number(e?.particles) || 0), 0);
+  const parts = [
+    ...(typeof raw.effect === "string" && raw.effect ? [raw.effect] : []),
+    seconds(length),
+    plural(emitters.length, "emitter"),
+    plural(particles, "particle"),
+  ];
+  return { stats: parts.join("  ·  "), warnings: bladeMessages(raw.warnings), problems: [], length, loop: false };
+}
+
+// ---------- playing clips and effects ----------
+
+/** Frames a second, and the most frames, when a clip or effect is played. */
+export const bladeStripFps = 30;
+export const bladeStripMaxFrames = 240;
+
+export interface BladeStripTask {
+  row: string; // the view or backdrop the frames are drawn on
+  times: number[];
+}
+
+/**
+ * How to play length seconds of a clip or effect: the frames' times, at most maxFrames of them,
+ * and runs of consecutive times for each row (a view, a backdrop), about two per worker, so runs
+ * can go in parallel. A looped clip's end is its start again, so its last frame is left out.
+ */
+export function bladeStripPlan(
+  length: number,
+  loop: boolean,
+  rows: string[],
+  opts: { fps?: number; workers?: number; maxFrames?: number } = {},
+): { times: number[]; length: number; tasks: BladeStripTask[] } {
+  const fps = opts.fps ?? bladeStripFps;
+  const workers = Math.max(1, opts.workers ?? 4);
+  const max = Math.max(1, opts.maxFrames ?? bladeStripMaxFrames);
+  const spans = Math.max(1, Math.round(Math.max(0, length) * fps));
+  const count = Math.min(max, loop ? spans : spans + 1);
+  const times = Array.from({ length: count }, (_, i) => Math.round((i / fps) * 1000) / 1000);
+  const shown = count < (loop ? spans : spans + 1) ? (count - 1) / fps : length;
+  const list = rows.length > 0 ? rows : [""];
+  const runs = Math.max(1, Math.min(count, Math.ceil((workers * 2) / list.length)));
+  const per = Math.ceil(count / runs);
+  const tasks: BladeStripTask[] = [];
+  for (const row of list) {
+    for (let i = 0; i < count; i += per) {
+      tasks.push({ row, times: times.slice(i, i + per) });
+    }
+  }
+  return { times, length: Math.round(shown * 1000) / 1000, tasks };
+}
+
+/** Where each of count frames is in a one-row filmstrip of size-pixel pictures, 2 pixels apart, as blade draws them. */
+export function bladeStripRects(count: number, size: number, gap = 2): [number, number, number, number][] {
+  return Array.from({ length: count }, (_, i) => [i * (size + gap), 0, size, size] as [number, number, number, number]);
+}
+
+// ---------- blade check ----------
+
+export const bladeCheckGroups = ["ui", "world", "animate", "texture", "vfx"] as const;
+export type BladeCheckGroup = (typeof bladeCheckGroups)[number];
+
+export interface BladeFinding {
+  level: "error" | "stale" | "warning" | "skipped";
+  check: string;
+  files: string[]; // relative to where blade check ran
+  devices: string[];
+  kind?: string;
+  time?: number;
+  message: string;
+  command: string; // the blade command that reports it on its own (for stale, the one that fixes it)
+}
+
+export interface BladeCheckResult {
+  ok: boolean;
+  counts: Record<string, number>;
+  checked: Record<string, number>;
+  findings: BladeFinding[];
+}
+
+/**
+ * Parses `blade check -json`. It exits 1 when something failed, with its result on stdout and an
+ * error on stderr; a project with nothing to check is an error alone, which is thrown.
+ */
+export function parseBladeCheck(stdout: string, stderr = ""): BladeCheckResult {
+  const raw = parseBladeJson(stdout, stderr);
+  if (!Array.isArray(raw.findings)) {
+    throw new Error("blade check printed no findings");
+  }
+  const levels = ["error", "stale", "warning", "skipped"];
+  const findings: BladeFinding[] = [];
+  for (const f of raw.findings) {
+    if (typeof f?.message !== "string") {
+      continue;
+    }
+    findings.push({
+      level: levels.includes(f.level) ? f.level : "warning",
+      check: typeof f.check === "string" ? f.check : "",
+      files: Array.isArray(f.files) ? f.files.filter((x: unknown) => typeof x === "string") : [],
+      devices: Array.isArray(f.devices) ? f.devices.filter((x: unknown) => typeof x === "string") : [],
+      kind: typeof f.kind === "string" ? f.kind : undefined,
+      time: typeof f.time === "number" ? f.time : undefined,
+      message: f.message,
+      command: typeof f.command === "string" ? f.command : "",
+    });
+  }
+  const numbers = (o: unknown): Record<string, number> =>
+    Object.fromEntries(Object.entries(typeof o === "object" && o !== null ? o : {}).filter(([, v]) => typeof v === "number")) as Record<string, number>;
+  return { ok: raw.ok === true, counts: numbers(raw.counts), checked: numbers(raw.checked), findings };
+}
+
+/**
+ * The check of blade check that covers a file, by its path in the project (with forward slashes),
+ * as blade check finds files: stories anywhere, models in prefab/ and scene/, builders in
+ * tools/prefabs/ and tools/scene/, clips and rigs anywhere, texture specs in tools/textures/ and
+ * maps in assets/textures/, effect specs in tools/vfx/.
+ */
+export function bladeCheckGroupOf(rel: string): BladeCheckGroup | undefined {
+  const lower = rel.toLowerCase().replace(/\\/g, "/");
+  if (isStoryFile(lower)) {
+    return "ui";
+  }
+  if (bladeAnimateRole(lower)) {
+    return "animate";
+  }
+  if (/^tools\/textures\/[^/]+\.json$/.test(lower) || /^assets\/textures\/.+_(color|normal|roughness|metalness)\.png$/.test(lower)) {
+    return "texture";
+  }
+  if (/^tools\/vfx\/[^/]+\.json$/.test(lower)) {
+    return "vfx";
+  }
+  if (/^tools\/(prefabs|scene)\/[^/]+\.luau?$/.test(lower) || /^(prefab|scene)\/.+\.rbx(mx?|lx?)$/.test(lower)) {
+    return "world";
+  }
+  return undefined;
+}
+
+/** A blade command line as blade prints it, split into arguments: blade quotes with '…' or "…". */
+export function splitBladeCommand(command: string): string[] {
+  const args: string[] = [];
+  let cur = "";
+  let has = false;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "'") {
+      const end = command.indexOf("'", i + 1);
+      cur += command.slice(i + 1, end < 0 ? undefined : end);
+      i = end < 0 ? command.length : end;
+      has = true;
+    } else if (c === '"') {
+      let j = i + 1;
+      for (; j < command.length && command[j] !== '"'; j++) {
+        if (command[j] === "\\" && j + 1 < command.length) {
+          j++;
+        }
+        cur += command[j];
+      }
+      i = j;
+      has = true;
+    } else if (/\s/.test(c)) {
+      if (has) {
+        args.push(cur);
+      }
+      cur = "";
+      has = false;
+    } else {
+      cur += c;
+      has = true;
+    }
+  }
+  if (has) {
+    args.push(cur);
+  }
+  return args;
 }

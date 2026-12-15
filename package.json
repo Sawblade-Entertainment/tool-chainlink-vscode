@@ -1,7 +1,7 @@
 {
   "name": "chainlink-vscode",
   "displayName": "ChainLink",
-  "description": "ChainLink for VS Code: install the ChainLink CLI, lint Luau with chainlink check, run the Studio sync server, manage tools and packages, upload assets to Roblox, and preview GUIs and FBX models with blade.",
+  "description": "ChainLink for VS Code: install the ChainLink CLI, lint Luau with chainlink check, run the Studio sync server, manage tools and packages, upload assets to Roblox, and preview GUIs, FBX models, animations, textures and particle effects with blade.",
   "version": "0.1.3",
   "publisher": "sawblade-entertainment",
   "license": "MIT",
@@ -24,7 +24,10 @@
     "studio",
     "sync",
     "blade",
-    "fbx"
+    "fbx",
+    "animation",
+    "texture",
+    "vfx"
   ],
   "icon": "media/icon.png",
   "galleryBanner": {
@@ -230,6 +233,17 @@
         "title": "Preview with blade",
         "category": "ChainLink",
         "icon": "$(open-preview)"
+      },
+      {
+        "command": "chainlink.blade.check",
+        "title": "Run blade Checks",
+        "category": "ChainLink",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "chainlink.blade.runFix",
+        "title": "Run blade Fix",
+        "category": "ChainLink"
       }
     ],
     "viewsContainers": {
@@ -436,19 +450,27 @@
         {
           "command": "chainlink.blade.preview",
           "when": "chainlink.bladeAvailable"
+        },
+        {
+          "command": "chainlink.blade.check",
+          "when": "chainlink.bladeAvailable && chainlink.hasProject"
+        },
+        {
+          "command": "chainlink.blade.runFix",
+          "when": "false"
         }
       ],
       "editor/title": [
         {
           "command": "chainlink.blade.preview",
-          "when": "chainlink.bladeAvailable && (resourceExtname == .rbxmx || resourceExtname == .fbx || resourceFilename =~ /\\.story\\.luau?$/ || resourcePath in chainlink.bladeStoryModules) && activeCustomEditorId != chainlink.bladeModel && activeCustomEditorId != chainlink.bladeUi",
+          "when": "chainlink.bladeAvailable && (resourceExtname == .rbxmx || resourceExtname == .fbx || resourceFilename =~ /\\.story\\.luau?$/ || resourcePath in chainlink.bladeStoryModules || resourceFilename =~ /(^|\\.)(rig|clip)\\.json$/i || resourcePath =~ /[\\/\\\\]tools[\\/\\\\](textures|vfx)[\\/\\\\][^\\/\\\\]+\\.json$/i) && activeCustomEditorId != chainlink.bladeModel && activeCustomEditorId != chainlink.bladeUi",
           "group": "navigation"
         }
       ],
       "explorer/context": [
         {
           "command": "chainlink.blade.preview",
-          "when": "chainlink.bladeAvailable && (resourceExtname == .rbxmx || resourceExtname == .fbx || resourceFilename =~ /\\.story\\.luau?$/ || resourcePath in chainlink.bladeStoryModules)",
+          "when": "chainlink.bladeAvailable && (resourceExtname == .rbxmx || resourceExtname == .fbx || resourceFilename =~ /\\.story\\.luau?$/ || resourcePath in chainlink.bladeStoryModules || resourceFilename =~ /(^|\\.)(rig|clip)\\.json$/i || resourcePath =~ /[\\/\\\\]tools[\\/\\\\](textures|vfx)[\\/\\\\][^\\/\\\\]+\\.json$/i)",
           "group": "navigation@9"
         }
       ]
@@ -501,7 +523,7 @@
         "chainlink.blade.path": {
           "type": "string",
           "default": "blade",
-          "markdownDescription": "Path to the `blade` executable, which previews GUIs (`.rbxmx`, Vide stories) and `.fbx` models. When left as `blade`, the extension looks in `~/.chainlink/bin` (where ChainLink installs the project's tools) and then on PATH.",
+          "markdownDescription": "Path to the `blade` executable, which previews GUIs (`.rbxmx`, Vide stories), `.fbx` models, animation clips and rigs, texture specs and effect specs, and runs `blade check`. When left as `blade`, the extension looks in `~/.chainlink/bin` (where ChainLink installs the project's tools) and then on PATH.",
           "scope": "machine-overridable"
         }
       }

@@ -20,7 +20,7 @@ esbuild.buildSync({
 });
 const { previewHtml } = createRequire(import.meta.url)(out);
 
-for (const [kind, story] of [["model", false], ["ui", false], ["ui", true]]) {
+for (const [kind, story] of [["model", false], ["ui", false], ["ui", true], ["animate", false], ["texture", false], ["vfx", false]]) {
   test(`preview page for ${kind}${story ? " story" : ""} has a script that parses`, () => {
     const html = previewHtml({}, kind, story);
     const scripts = [...html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -30,11 +30,25 @@ for (const [kind, story] of [["model", false], ["ui", false], ["ui", true]]) {
     assert.match(html, /id="warnings"/);
     assert.match(html, /id="errors"/);
     assert.equal(html.includes('id="time"'), story);
-    assert.equal(html.includes('id="play"'), story);
+    assert.equal(html.includes('id="play"'), story || kind === "animate" || kind === "vfx");
     assert.equal(html.includes('id="length"'), story);
     assert.equal(html.includes('id="reset"'), kind === "model");
+    assert.equal(html.includes('id="clip"'), kind === "animate");
+    assert.equal(html.includes('data-group="swatches"'), kind === "texture");
+    assert.equal(html.includes('id="flipbooks"'), kind === "vfx");
+    // Each select and group the script reads is on the page.
+    for (const id of html.match(/\$\("(\w+)"\)\.value/g)?.map((m) => /"(\w+)"/.exec(m)[1]) ?? []) {
+      if (["time", "length", "rig", "clip", "scrub"].includes(id)) continue;
+      const used = new RegExp(`case "${kind}":[^\\n]*\\$\\("${id}"\\)`).test(scripts[0]);
+      if (used) assert.ok(html.includes(`id="${id}"`), `${kind} reads #${id}, which the page lacks`);
+    }
   });
 }
+
+test("the animation page strips .clip.json and .rig.json from names in its lists", () => {
+  const html = previewHtml({}, "animate", false);
+  assert.ok(html.includes('n.replace(/\\.(clip|rig)\\.json$/i, "")'));
+});
 
 test("the popup bolds what an item is about", () => {
   const html = previewHtml({}, "model", false);

@@ -6,11 +6,20 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { output } from "./cli";
 import {
+  BladeAnimateOptions,
   BladeModelOptions,
   BladeOrbit,
   BladeModelSummary,
   BladePreviewKind,
+  BladeSummary,
+  BladeTextureOptions,
   BladeUiOptions,
+  BladeVfxOptions,
+  bladeAnimateArgs,
+  bladeAnimateFiles,
+  bladeAnimateFrames,
+  bladeAnimateRole,
+  bladeAnimateViews,
   bladeAnimationFps,
   bladeAnimationLengths,
   bladeAnimationPlan,
@@ -18,10 +27,22 @@ import {
   bladeKindOf,
   bladeModelArgs,
   bladeHomeOrbit,
+  bladeJsonKind,
+  bladeOpensInPanel,
   bladeShadings,
+  bladeStripFps,
+  bladeStripPlan,
+  bladeStripRects,
+  bladeTextureArgs,
+  bladeTextureShadings,
+  bladeTextureSwatches,
   bladeUiArgs,
   bladeUiFrameArgs,
+  bladeVfxArgs,
+  bladeVfxBackdrops,
+  bladeVfxViews,
   dedupeTimedWarnings,
+  dropRepeatedWarnings,
   findOnPath,
   isStoryFile,
   parseChainToml,
@@ -30,8 +51,12 @@ import {
   StoryUse,
   storiesByModule,
   usedModulePaths,
+  parseBladeAnimateInfo,
+  parseBladeCheckWarnings,
   parseBladeModelInfo,
   parseBladeRender,
+  parseBladeTextureCheck,
+  parseBladeVfxCheck,
   projectUsesBlade,
   stripAnsi,
 } from "./lib";
@@ -74,9 +99,9 @@ interface BladeRun {
   stderr: string;
 }
 
-class BladeNotFoundError extends Error {}
+export class BladeNotFoundError extends Error {}
 
-function runBlade(args: string[], cwd: string, track: (child: cp.ChildProcess) => void): Promise<BladeRun> {
+export function runBlade(args: string[], cwd: string, track: (child: cp.ChildProcess) => void = () => undefined): Promise<BladeRun> {
   const bin = bladePath();
   return new Promise((resolve, reject) => {
     let child: cp.ChildProcess;
@@ -112,6 +137,13 @@ function runBlade(args: string[], cwd: string, track: (child: cp.ChildProcess) =
 
 const defaultUi: BladeUiOptions = { devices: [], boxes: false, time: "", length: 2 };
 const defaultModel: BladeModelOptions = { views: [], shading: "lit", wire: false, size: 512 };
+const defaultAnimate: BladeAnimateOptions = { view: "iso", frames: 5, wire: false };
+const defaultTexture: BladeTextureOptions = { swatches: ["plane", "sphere"], shading: "lit" };
+const defaultVfx: BladeVfxOptions = { view: "front", backdrops: [], flipbooks: false };
+const defaults: Record<BladePreviewKind, object> = { ui: defaultUi, model: defaultModel, animate: defaultAnimate, texture: defaultTexture, vfx: defaultVfx };
+type PreviewOptions = BladeUiOptions | BladeModelOptions | BladeAnimateOptions | BladeTextureOptions | BladeVfxOptions;
+/** Pixels across each frame of a played clip or effect. */
+const stripSize = { animate: 360, vfx: 320 };
 /** Pixels across the frames drawn while dragging. blade's time is mostly startup, so this mainly saves on copying. */
 const draftSize = 320;
 /** blade runs at once while rendering an animation's frames: each draws on one core. */
@@ -138,8 +170,10 @@ async function eachLimited<T>(items: T[], limit: number, work: (item: T, index: 
 }
 
 /**
- * Previews GUIs (.rbxmx files and Vide stories) with `blade ui render` and models (.fbx) with
- * `blade model render`, when blade is in the project's [Tools] or installed.
+ * Previews GUIs (.rbxmx files and Vide stories) with `blade ui render`, models (.fbx) with
+ * `blade model render`, animation clips and rigs with `blade animate render`, texture specs with
+ * `blade texture render` and effect specs with `blade vfx render`, when blade is in the project's
+ * [Tools] or installed.
  */
 export class BladePreviews implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
@@ -195,12 +229,21 @@ export class BladePreviews implements vscode.Disposable {
       }
       return;
     }
-    const kind = target && bladeKindOf(target.fsPath);
+    let kind = target && bladeKindOf(target.fsPath);
+    let role: "rig" | "clip" | undefined;
+    if (target && !kind && /\.json$/i.test(target.fsPath)) {
+      // A spec, rig or clip outside the folders blade check looks in: tell by what it holds.
+      const sniffed = bladeJsonKind(readText(target));
+      kind = sniffed?.kind;
+      role = sniffed?.role;
+    }
     if (!target || !kind) {
-      void vscode.window.showInformationMessage("blade previews .rbxmx GUIs, Vide stories (*.story.luau) and the modules they use, and .fbx models. Open one first.");
+      void vscode.window.showInformationMessage(
+        "blade previews .rbxmx GUIs, Vide stories (*.story.luau) and the modules they use, .fbx models, animation clips and rigs (*.clip.json, *.rig.json), texture specs (tools/textures/*.json) and effect specs (tools/vfx/*.json). Open one first.",
+      );
       return;
     }
-    await this.open(target, kind, column);
+    await this.open(target, kind, column, role);
   }
 
   /** The story to preview a module in: the only one that uses it, or the one picked from a list. */
@@ -237,8 +280,8 @@ export class BladePreviews implements vscode.Disposable {
     return vscode.Uri.file(picked.story);
   }
 
-  private async open(target: vscode.Uri, kind: BladePreviewKind, column: vscode.ViewColumn): Promise<void> {
-    if (!isStoryFile(target.fsPath)) {
+  private async open(target: vscode.Uri, kind: BladePreviewKind, column: vscode.ViewColumn, role?: "rig" | "clip"): Promise<void> {
+    if (!bladeOpensInPanel(target.fsPath, kind)) {
       await vscode.commands.executeCommand("vscode.openWith", target, kind === "model" ? modelViewType : uiViewType, column);
       return;
     }
@@ -248,18 +291,19 @@ export class BladePreviews implements vscode.Disposable {
       existing.refresh();
       return;
     }
-    const panel = vscode.window.createWebviewPanel(uiViewType + ".story", `Preview ${path.basename(target.fsPath)}`, { viewColumn: column, preserveFocus: true }, {
+    const viewType = kind === "ui" ? uiViewType + ".story" : `chainlink.blade.${kind}`;
+    const panel = vscode.window.createWebviewPanel(viewType, `Preview ${path.basename(target.fsPath)}`, { viewColumn: column, preserveFocus: true }, {
       enableScripts: true,
       retainContextWhenHidden: true,
       localResourceRoots: [],
     });
-    this.attach(panel, target, "ui");
+    this.attach(panel, target, kind, role);
   }
 
-  private attach(panel: vscode.WebviewPanel, uri: vscode.Uri, kind: BladePreviewKind): void {
-    const preview = new Preview(panel, uri, kind, this.context.globalState, this.projects);
+  private attach(panel: vscode.WebviewPanel, uri: vscode.Uri, kind: BladePreviewKind, role?: "rig" | "clip"): void {
+    const preview = new Preview(panel, uri, kind, this.context.globalState, this.projects, role);
     const key = uri.fsPath;
-    if (isStoryFile(key)) {
+    if (bladeOpensInPanel(key, kind)) {
       this.panels.set(key, preview);
     }
     panel.onDidDispose(() => {
@@ -372,6 +416,19 @@ class StoryIndex implements vscode.Disposable {
   }
 }
 
+/** A file's text: the editor's, unsaved changes and all, else what's on disk. */
+function readText(uri: vscode.Uri): string {
+  const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+  if (doc) {
+    return doc.getText();
+  }
+  try {
+    return fs.readFileSync(uri.fsPath, "utf8");
+  } catch {
+    return "";
+  }
+}
+
 function activeUri(): vscode.Uri | undefined {
   const doc = vscode.window.activeTextEditor?.document.uri;
   if (doc) {
@@ -384,15 +441,28 @@ function activeUri(): vscode.Uri | undefined {
 type FromWebview =
   | { type: "ready" }
   | { type: "refresh" }
-  | { type: "options"; options: BladeUiOptions | BladeModelOptions }
+  | { type: "options"; options: PreviewOptions }
   | { type: "orbit"; orbit: BladeOrbit | null; draft: boolean } // null: back to the start
-  | { type: "play"; on: boolean } // a story's animation, or back to the still
+  | { type: "play"; on: boolean } // a story's animation, a clip or an effect, or back to the still
+  | { type: "target"; rig: string; clip: string } // the rig and clip (names in the folder) an animation preview poses
   | { type: "action"; id: "install" | "addTool" | "settings" | "output" | "openDefault" };
+
+/** The frames of an animation to play, and the blade runs that draw them. */
+interface FramePlan {
+  times: number[];
+  length: number; // seconds the player runs before it loops (less its hold)
+  hold: number; // seconds the last frame stays before it loops: none for a looped clip
+  fps: number;
+  rows: string[]; // devices, the view or backdrops: one picture each per frame
+  tasks: { row: string; times: number[]; args: (out: string) => string[] }[];
+  /** Where a run's frames are in its image, when blade doesn't say (its panels). */
+  rects?: (count: number) => [number, number, number, number][];
+}
 
 /** One preview: a webview showing blade's render of a file, redrawn when the file changes. */
 class Preview implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
-  private options: BladeUiOptions | BladeModelOptions;
+  private options: PreviewOptions;
   private readonly children = new Set<cp.ChildProcess>();
   /** Play the story's animation: render its frames instead of a still. */
   private playing = false;
@@ -408,9 +478,17 @@ class Preview implements vscode.Disposable {
   private orbit: BladeOrbit = { ...bladeHomeOrbit };
   /** Render small, fast frames: the mouse is still dragging. */
   private draft = false;
-  /** `blade model info` doesn't depend on the camera: run it again only when the file changes. */
-  private summary: BladeModelSummary | undefined;
+  /**
+   * What `blade model info` (or a clip's info and check, or a spec's check) says: it doesn't depend
+   * on the camera or the options, so it runs again only when the files change.
+   */
+  private summary: BladeModelSummary | BladeSummary | undefined;
   private summaryStale = true;
+  /** An animation preview's rig and clip (none: the rig at rest), and the ones in its folder. */
+  private rig: string | undefined;
+  private clip: string | undefined;
+  private rigs: string[] = [];
+  private clips: string[] = [];
 
   constructor(
     readonly panel: vscode.WebviewPanel,
@@ -418,9 +496,10 @@ class Preview implements vscode.Disposable {
     private readonly kind: BladePreviewKind,
     private readonly state: vscode.Memento,
     private readonly projects: Projects,
+    private readonly role?: "rig" | "clip",
   ) {
-    const saved = state.get<Partial<BladeUiOptions & BladeModelOptions>>(`chainlink.blade.${kind}`) ?? {};
-    this.options = kind === "ui" ? { ...defaultUi, ...pick(saved, defaultUi) } : { ...defaultModel, ...pick(saved, defaultModel) };
+    const saved = state.get<Record<string, unknown>>(`chainlink.blade.${kind}`) ?? {};
+    this.options = { ...defaults[kind], ...pick(saved, defaults[kind]) } as PreviewOptions;
     // Unique per panel: the same file can be previewed in two editor groups.
     this.out = path.join(os.tmpdir(), "chainlink-blade", `${crypto.randomBytes(8).toString("hex")}.png`);
 
@@ -428,13 +507,31 @@ class Preview implements vscode.Disposable {
     panel.webview.html = previewHtml(panel.webview, kind, isStoryFile(uri.fsPath));
 
     const dir = path.dirname(uri.fsPath);
-    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), path.basename(uri.fsPath)));
+    // A clip is drawn with the rig and model beside it, and a spec may paint images beside it:
+    // watch its folder. Other files are drawn on their own.
+    const folder = kind === "animate" || kind === "texture" || kind === "vfx";
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), folder ? "*" : path.basename(uri.fsPath)));
+    const listChanged = () => {
+      if (kind === "animate") {
+        this.scanFolder();
+      }
+      this.schedule();
+    };
     this.disposables.push(
       watcher,
       watcher.onDidChange(() => this.schedule()),
-      watcher.onDidCreate(() => this.schedule()),
+      watcher.onDidCreate(listChanged),
+      watcher.onDidDelete(folder ? listChanged : () => undefined),
       panel.webview.onDidReceiveMessage((m: FromWebview) => void this.onMessage(m)),
     );
+    if (kind === "animate") {
+      if ((role ?? bladeAnimateRole(uri.fsPath) ?? "clip") === "rig") {
+        this.rig = uri.fsPath;
+      } else {
+        this.clip = uri.fsPath;
+      }
+      this.scanFolder();
+    }
     if (isStoryFile(uri.fsPath)) {
       // A story runs the project's code: redraw when any of it is saved.
       const root = this.projectRoot();
@@ -446,6 +543,63 @@ class Preview implements vscode.Disposable {
           }
         }),
       );
+    }
+  }
+
+  /**
+   * Lists the rigs and clips in an animation preview's folder, and keeps its rig and clip to ones
+   * that are still there: a clip plays on the rig beside it, as blade check pairs them.
+   */
+  private scanFolder(): void {
+    const dir = path.dirname(this.uri.fsPath);
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(dir).filter((n) => isFile(path.join(dir, n)));
+    } catch {
+      names = [];
+    }
+    const found = bladeAnimateFiles(names);
+    // A rig or clip told apart by what it holds isn't named as one: list it all the same.
+    const own = path.basename(this.uri.fsPath);
+    if (this.role === "rig" && !found.rigs.includes(own)) {
+      found.rigs.unshift(own);
+    } else if (this.role === "clip" && !found.clips.includes(own)) {
+      found.clips.unshift(own);
+    }
+    this.rigs = found.rigs;
+    this.clips = found.clips;
+    if (!this.rig || !this.rigs.includes(path.basename(this.rig))) {
+      this.rig = this.rigs.length > 0 ? path.join(dir, this.rigs[0]) : undefined;
+    }
+    if (this.clip && !this.clips.includes(path.basename(this.clip))) {
+      this.clip = undefined;
+    }
+    this.postTargets();
+  }
+
+  private postTargets(): void {
+    if (this.kind === "animate") {
+      this.post({
+        type: "targets",
+        rigs: this.rigs,
+        clips: this.clips,
+        rig: this.rig ? path.basename(this.rig) : "",
+        clip: this.clip ? path.basename(this.clip) : "",
+      });
+    }
+  }
+
+  /** Whether the preview can play: a story's animation, a clip on its rig, or an effect (not its flipbooks). */
+  private canPlay(): boolean {
+    switch (this.kind) {
+      case "ui":
+        return isStoryFile(this.uri.fsPath);
+      case "animate":
+        return !!this.rig && !!this.clip;
+      case "vfx":
+        return !(this.options as BladeVfxOptions).flipbooks;
+      default:
+        return false;
     }
   }
 
@@ -464,20 +618,32 @@ class Preview implements vscode.Disposable {
       case "ready":
         this.playing = false;
         this.post({ type: "init", options: this.options, file: vscode.workspace.asRelativePath(this.uri) });
+        this.postTargets();
         this.refresh();
         break;
       case "refresh":
         this.refresh();
         break;
       case "play":
-        this.playing = m.on && this.kind === "ui" && isStoryFile(this.uri.fsPath);
+        this.playing = m.on && this.canPlay();
         this.refresh();
         break;
       case "options":
         this.options = m.options;
+        this.playing &&= this.canPlay();
         void this.state.update(`chainlink.blade.${this.kind}`, m.options);
         this.refresh();
         break;
+      case "target": {
+        // Names in the folder, from the lists sent: never a path elsewhere.
+        const dir = path.dirname(this.uri.fsPath);
+        this.rig = this.rigs.includes(m.rig) ? path.join(dir, m.rig) : this.rig;
+        this.clip = this.clips.includes(m.clip) ? path.join(dir, m.clip) : undefined;
+        this.summaryStale = true;
+        this.playing &&= this.canPlay();
+        this.refresh();
+        break;
+      }
       case "orbit":
         // Frames while dragging coalesce: a render in flight is followed by one of the latest camera.
         this.orbit = m.orbit ?? { ...bladeHomeOrbit };
@@ -575,39 +741,25 @@ class Preview implements vscode.Disposable {
     const input = this.uri.fsPath;
     fs.mkdirSync(path.dirname(this.out), { recursive: true });
     const track = this.track;
-    const orbit = this.kind === "model" ? this.orbit : undefined;
     const draft = this.draft;
-    const args =
-      this.kind === "ui"
-        ? bladeUiArgs(input, this.out, this.options as BladeUiOptions)
-        : bladeModelArgs(input, this.out, this.options as BladeModelOptions, { orbit, size: draft ? draftSize : undefined });
-    const needInfo = this.kind === "model" && (this.summaryStale || !this.summary);
+    const needInfo = this.kind !== "ui" && (this.summaryStale || !this.summary);
     this.summaryStale = false;
     try {
-      const [res, info] = await Promise.all([
-        runBlade(args, cwd, track),
-        needInfo ? runBlade(["model", "info", input, "-json"], cwd, () => undefined) : Promise.resolve(undefined),
-      ]);
+      const args = this.stillArgs(input);
+      const [res, info] = await Promise.all([runBlade(args, cwd, track), needInfo ? this.summarize(cwd) : Promise.resolve(this.summary)]);
       if (this.disposed || gen !== this.generation) {
         return;
       }
+      this.summary = info;
       const render = parseBladeRender(res.stdout, res.stderr);
       const image = fs.readFileSync(render.output).toString("base64");
       fs.rm(render.output, { force: true }, () => undefined);
-      if (info) {
-        try {
-          this.summary = parseBladeModelInfo(info.stdout, info.stderr);
-        } catch (err) {
-          this.summary = undefined;
-          output.appendLine(`blade model info: ${err instanceof Error ? err.message : err}`);
-        }
-      }
       this.post({
         type: "result",
         image: `data:image/png;base64,${image}`,
         width: render.width,
         height: render.height,
-        warnings: render.warnings,
+        warnings: dropRepeatedWarnings(render.warnings, this.summary?.warnings ?? []),
         renderer: render.renderer,
         info: this.summary,
         draft,
@@ -616,6 +768,80 @@ class Preview implements vscode.Disposable {
       if (!this.disposed && gen === this.generation) {
         this.showError(err);
       }
+    }
+  }
+
+  /** Arguments for the still render of this preview's file. */
+  private stillArgs(input: string): string[] {
+    switch (this.kind) {
+      case "ui":
+        return bladeUiArgs(input, this.out, this.options as BladeUiOptions);
+      case "model":
+        return bladeModelArgs(input, this.out, this.options as BladeModelOptions, { orbit: this.orbit, size: this.draft ? draftSize : undefined });
+      case "animate":
+        return bladeAnimateArgs(this.requireRig(), this.clip, this.out, this.options as BladeAnimateOptions);
+      case "texture":
+        return bladeTextureArgs(input, this.out, this.options as BladeTextureOptions);
+      case "vfx":
+        return bladeVfxArgs(input, this.out, this.options as BladeVfxOptions);
+    }
+  }
+
+  private requireRig(): string {
+    if (!this.rig) {
+      throw new Error(
+        "There's no rig (*.rig.json) in this clip's folder, so blade has nothing to pose. Add one beside the clip: it names the model (.fbx or blade model spec) and its joints (blade animate spec shows the format).",
+      );
+    }
+    return this.rig;
+  }
+
+  /**
+   * What blade says about the file besides its picture: a model's counts and surface problems, a
+   * clip's length and what `blade animate check` finds, a spec's sets or emitters and what its
+   * check finds. Undefined (and logged) when blade can't say.
+   */
+  private async summarize(cwd: string): Promise<BladeModelSummary | BladeSummary | undefined> {
+    const input = this.uri.fsPath;
+    try {
+      switch (this.kind) {
+        case "model": {
+          const res = await runBlade(["model", "info", input, "-json"], cwd);
+          return parseBladeModelInfo(res.stdout, res.stderr);
+        }
+        case "animate": {
+          if (!this.rig) {
+            return undefined;
+          }
+          const pair = [this.rig, ...(this.clip ? [this.clip] : [])];
+          const [info, check] = await Promise.all([
+            runBlade(["animate", "info", ...pair, "-json"], cwd),
+            this.clip ? runBlade(["animate", "check", ...pair, "-json"], cwd) : Promise.resolve(undefined),
+          ]);
+          const summary = parseBladeAnimateInfo(info.stdout, info.stderr);
+          if (check) {
+            try {
+              summary.warnings.push(...parseBladeCheckWarnings(check.stdout, check.stderr));
+            } catch (err) {
+              summary.problems.push(`blade animate check: ${err instanceof Error ? err.message : err}`);
+            }
+          }
+          return summary;
+        }
+        case "texture": {
+          const res = await runBlade(["texture", "check", input, "-json"], cwd);
+          return parseBladeTextureCheck(res.stdout, res.stderr);
+        }
+        case "vfx": {
+          const res = await runBlade(["vfx", "check", input, "-json"], cwd);
+          return parseBladeVfxCheck(res.stdout, res.stderr);
+        }
+        default:
+          return undefined;
+      }
+    } catch (err) {
+      output.appendLine(`blade ${this.kind} (${path.basename(input)}): ${err instanceof Error ? err.message : err}`);
+      return undefined;
     }
   }
 
@@ -630,26 +856,93 @@ class Preview implements vscode.Disposable {
   }
 
   /**
-   * Renders the frames of the story's animation, from when it mounts to the chosen length, in
-   * runs of blade spread over the cores. Each run's frames go to the webview as they finish, and
-   * the webview plays them once all are in.
+   * The frames to play and the blade runs that draw them: a story's animation for the chosen
+   * length on each device, a clip over its length from the chosen view, or an effect from when
+   * it fires to when its last particle dies on each backdrop.
+   */
+  private async framePlan(): Promise<FramePlan> {
+    const input = this.uri.fsPath;
+    if (this.kind === "ui") {
+      const options = this.options as BladeUiOptions;
+      const length = (bladeAnimationLengths as readonly number[]).includes(options.length) ? options.length : defaultUi.length;
+      const plan = bladeAnimationPlan(options.devices, length, { workers: frameWorkers });
+      return {
+        times: plan.times,
+        length,
+        hold: 0.6,
+        fps: bladeAnimationFps,
+        rows: [...new Set(plan.tasks.map((t) => t.device))],
+        tasks: plan.tasks.map((task) => ({ row: task.device, times: task.times, args: (out) => bladeUiFrameArgs(input, out, options, task) })),
+      };
+    }
+    if (this.summaryStale || !this.summary) {
+      this.summaryStale = false;
+      this.summary = await this.summarize(this.projectRoot());
+    }
+    const summary = this.summary as BladeSummary | undefined;
+    if (!summary?.length) {
+      throw new Error(this.kind === "animate" ? "blade couldn't read how long the clip is: see the ChainLink output." : "blade couldn't read how long the effect lasts: see the ChainLink output.");
+    }
+    if (this.kind === "animate") {
+      const options = this.options as BladeAnimateOptions;
+      const rig = this.requireRig();
+      const clip = this.clip;
+      const size = stripSize.animate;
+      const plan = bladeStripPlan(summary.length, !!summary.loop, [options.view], { workers: frameWorkers });
+      return {
+        times: plan.times,
+        length: plan.length,
+        hold: summary.loop ? 0 : 0.6,
+        fps: bladeStripFps,
+        rows: [options.view],
+        tasks: plan.tasks.map((t) => ({ ...t, args: (out) => bladeAnimateArgs(rig, clip, out, options, { times: t.times, size }) })),
+        rects: (n) => bladeStripRects(n, size),
+      };
+    }
+    const options = this.options as BladeVfxOptions;
+    const backdrops = options.backdrops.length > 0 ? options.backdrops : [...bladeVfxBackdrops];
+    const size = stripSize.vfx;
+    const plan = bladeStripPlan(summary.length, false, backdrops, { workers: frameWorkers });
+    return {
+      times: plan.times,
+      length: plan.length,
+      hold: 0.6,
+      fps: bladeStripFps,
+      rows: backdrops,
+      tasks: plan.tasks.map((t) => ({ ...t, args: (out) => bladeVfxArgs(input, out, options, { times: t.times, backdrop: t.row, size }) })),
+      rects: (n) => bladeStripRects(n, size),
+    };
+  }
+
+  /**
+   * Renders the frames of the animation in runs of blade spread over the cores. Each run's
+   * frames go to the webview as they finish, and the webview plays them once all are in.
    */
   private async renderFrames(): Promise<void> {
     const gen = ++this.generation;
-    const options = this.options as BladeUiOptions;
-    const length = (bladeAnimationLengths as readonly number[]).includes(options.length) ? options.length : defaultUi.length;
-    const plan = bladeAnimationPlan(options.devices, length, { workers: frameWorkers });
+    let plan: FramePlan;
+    try {
+      plan = await this.framePlan();
+    } catch (err) {
+      if (!this.disposed && gen === this.generation) {
+        this.showError(err);
+      }
+      return;
+    }
+    if (this.disposed || gen !== this.generation) {
+      return;
+    }
     const cwd = this.projectRoot();
-    const input = this.uri.fsPath;
     const base = this.out.replace(/\.png$/, "");
     fs.mkdirSync(path.dirname(this.out), { recursive: true });
     this.post({
       type: "frames",
       gen,
-      length,
-      fps: bladeAnimationFps,
+      length: plan.length,
+      hold: plan.hold,
+      fps: plan.fps,
       times: plan.times,
-      devices: [...new Set(plan.tasks.map((t) => t.device))],
+      devices: plan.rows,
       total: plan.tasks.reduce((n, t) => n + t.times.length, 0),
     });
     const warnings: string[][] = [];
@@ -660,7 +953,7 @@ class Preview implements vscode.Disposable {
           return;
         }
         const out = `${base}-${i}.png`;
-        const res = await runBlade(bladeUiFrameArgs(input, out, options, task), cwd, this.track);
+        const res = await runBlade(task.args(out), cwd, this.track);
         if (gen !== this.generation || this.disposed) {
           fs.rm(out, { force: true }, () => undefined);
           return;
@@ -668,17 +961,18 @@ class Preview implements vscode.Disposable {
         const render = parseBladeRender(res.stdout, res.stderr);
         const image = fs.readFileSync(render.output).toString("base64");
         fs.rm(render.output, { force: true }, () => undefined);
-        if (render.panels.length !== task.times.length) {
-          throw new Error(`blade drew ${render.panels.length} frames of ${task.times.length}`);
+        const rects = plan.rects ? plan.rects(task.times.length) : render.panels.map((p) => p.rect);
+        if (rects.length !== task.times.length) {
+          throw new Error(`blade drew ${rects.length} frames of ${task.times.length}`);
         }
         warnings[i] = render.warnings;
         this.post({
           type: "chunk",
           gen,
-          device: task.device,
+          device: task.row,
           start: plan.times.indexOf(task.times[0]),
           image: `data:image/png;base64,${image}`,
-          rects: render.panels.map((p) => p.rect),
+          rects,
         });
       });
     } catch (err) {
@@ -694,7 +988,14 @@ class Preview implements vscode.Disposable {
     // Earliest first, so each warning is said with the first time it happens.
     const timed = warnings.flat().map((w, i) => ({ w, i, at: Number(/^at (\d+(?:\.\d+)?)s: /.exec(w)?.[1] ?? -1) }));
     timed.sort((a, b) => a.at - b.at || a.i - b.i);
-    this.post({ type: "framesDone", gen, warnings: dedupeTimedWarnings(timed.map((t) => t.w)), seconds: (Date.now() - started) / 1000 });
+    const summary = this.kind === "ui" ? undefined : this.summary;
+    this.post({
+      type: "framesDone",
+      gen,
+      warnings: [...(summary?.warnings ?? []), ...dropRepeatedWarnings(dedupeTimedWarnings(timed.map((t) => t.w)), summary?.warnings ?? [])],
+      errors: summary?.problems ?? [],
+      seconds: (Date.now() - started) / 1000,
+    });
   }
 
   private showMissing(): void {
@@ -762,24 +1063,44 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
     pause: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h3v12H4V2Zm5 0h3v12H9V2Z"/></svg>`,
     reset: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 1h4.5v1.5h-3v3H1V1Zm9.5 0H15v4.5h-1.5v-3h-3V1ZM1 10.5h1.5v3h3V15H1v-4.5Zm12.5 0H15V15h-4.5v-1.5h3v-3ZM8 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z"/></svg>`,
   };
+  const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
   const toggle = (id: string, label: string, title: string) => `<button class="toggle" id="${id}" aria-pressed="false" title="${title}">${label}</button>`;
-  const controls =
-    kind === "ui"
-      ? `<div class="segmented" role="group" aria-label="Devices" title="Screens to draw on">
-           ${bladeDevices.map((d) => `<button class="toggle" data-device="${d}" aria-pressed="false">${d[0].toUpperCase() + d.slice(1)}</button>`).join("")}
-         </div>
+  // Toggles of which at least one stays on.
+  const segmented = (group: string, values: readonly string[], label: string, title: string) =>
+    `<div class="segmented" role="group" aria-label="${label}" title="${title}" data-group="${group}">${values
+      .map((v) => `<button class="toggle" data-value="${v}" aria-pressed="false">${cap(v)}</button>`)
+      .join("")}</div>`;
+  const select = (id: string, label: string, values: readonly (string | number)[], title: string, show = (v: string | number) => cap(String(v))) =>
+    `<label class="field" title="${title}">${label} <select id="${id}">${values.map((v) => `<option value="${v}">${show(v)}</option>`).join("")}</select></label>`;
+  const play = (title: string) => `<span class="sep"></span>
+         <button class="toggle with-icon" id="play" aria-pressed="false" title="${title}">${icon.play}<span>Play</span></button>`;
+  const controls = {
+    ui: `${segmented("devices", bladeDevices, "Devices", "Screens to draw on")}
          ${toggle("boxes", "Outlines", "Outline every element and label it with its name")}
          ${
            story
              ? `<label class="field" title="Seconds after the story mounts; several (0, 0.1, 0.2) make a filmstrip">Time <input type="text" id="time" placeholder="settled" spellcheck="false"></label>
-         <span class="sep"></span>
-         <button class="toggle with-icon" id="play" aria-pressed="false" title="Play the story's animation from when it mounts">${icon.play}<span>Play</span></button>
+         ${play("Play the story's animation from when it mounts")}
          <select id="length" title="Seconds of animation to play">${bladeAnimationLengths.map((n) => `<option value="${n}">${n}s</option>`).join("")}</select>`
              : ""
-         }`
-      : `<label class="field">Shading <select id="shading">${bladeShadings.map((s) => `<option value="${s}">${s[0].toUpperCase() + s.slice(1)}</option>`).join("")}</select></label>
+         }`,
+    model: `${select("shading", "Shading", bladeShadings, "What each pixel shows: lit, or one channel unlit")}
          ${toggle("wire", "Wireframe", "Draw polygon edges")}
-         <button class="icon" id="reset" title="Reset the camera (or double-click the model)">${icon.reset}</button>`;
+         <button class="icon" id="reset" title="Reset the camera (or double-click the model)">${icon.reset}</button>`,
+    animate: `<label class="field" id="rigField" title="The rig the clip poses: the rigs beside it" hidden>Rig <select id="rig"></select></label>
+         <label class="field" title="The clip to pose the rig by: the clips beside it">Clip <select id="clip"></select></label>
+         <span class="sep"></span>
+         ${select("view", "View", bladeAnimateViews, "Where the camera looks from")}
+         ${select("frames", "Frames", bladeAnimateFrames, "Moments of the clip the still shows, left to right", String)}
+         ${toggle("wire", "Wireframe", "Draw polygon edges")}
+         ${play("Play the clip on the rig, looped as Roblox plays it")}`,
+    texture: `${segmented("swatches", bladeTextureSwatches, "Swatches", "What to draw each set on: 3x3 tiles, a sphere, a Block part with the set as its MaterialVariant")}
+         ${select("shading", "Shading", bladeTextureShadings, "What each pixel shows: lit, or one map unlit")}`,
+    vfx: `${segmented("backdrops", bladeVfxBackdrops, "Backdrops", "Night, where glows read, and Roblox's daylight sky, where added light washes out")}
+         ${select("view", "View", bladeVfxViews, "Where the camera looks from, beside a 5-stud character")}
+         ${toggle("flipbooks", "Flipbooks", "Draw the flipbook sheets instead, each frame numbered")}
+         ${play("Play the effect from when it fires")}`,
+  }[kind];
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -852,8 +1173,10 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
   #image.stale { opacity: .45; }
   #image.actual { max-width: none; max-height: none; }
   main.actual { align-items: flex-start; justify-content: flex-start; }
-  .ui #image { cursor: zoom-in; }
-  .ui #image.actual { cursor: zoom-out; }
+  body:not(.model) #image { cursor: zoom-in; }
+  body:not(.model) #image.actual { cursor: zoom-out; }
+  .toggle:disabled { opacity: .45; cursor: default; }
+  .field[hidden] { display: none; }
   .model #image { cursor: grab; touch-action: none; user-select: none; -webkit-user-drag: none; width: 100%; height: 100%; }
   .model #image.dragging { cursor: grabbing; }
   #hint { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 3px 10px; border-radius: 10px; pointer-events: none;
@@ -902,7 +1225,7 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
 </header>
 <main id="stage">
   <img id="image" alt="blade render">
-  <canvas id="player" aria-label="The story's animation"></canvas>
+  <canvas id="player" aria-label="The animation"></canvas>
   <div id="message"><div id="messageText"></div><div class="actions" id="messageActions"></div></div>
   <div id="hint"></div>
 </main>
@@ -916,7 +1239,7 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
   const kind = ${JSON.stringify(kind)};
   const icons = ${JSON.stringify({ warning: icon.warning, error: icon.error, play: icon.play, pause: icon.pause })};
   const home = ${JSON.stringify(bladeHomeOrbit)};
-  const defaultDevices = ["desktop", "tablet", "phone"];
+  const defaultGroups = { devices: ["desktop", "tablet", "phone"], swatches: ["plane"], backdrops: ["dark", "day"] };
   const $ = (id) => document.getElementById(id);
   const img = $("image");
   let options;
@@ -924,38 +1247,86 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
   let problems = { warning: [], error: [], actions: [] };
 
   // ---- Options ----
+  const groupButtons = (g) => [...document.querySelectorAll('[data-group="' + g + '"] [data-value]')];
+  const group = (g) => groupButtons(g).filter(pressed).map((b) => b.dataset.value);
+  const showGroup = (g, on) => { const list = on.length ? on : defaultGroups[g]; groupButtons(g).forEach((b) => press(b, list.includes(b.dataset.value))); };
   function readOptions() {
-    if (kind === "ui") {
-      const devices = [...document.querySelectorAll("[data-device]")].filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.dataset.device);
-      return { devices, boxes: pressed($("boxes")), time: $("time") ? $("time").value.trim() : "", length: $("length") ? Number($("length").value) : options.length };
+    switch (kind) {
+      case "ui": return { devices: group("devices"), boxes: pressed($("boxes")), time: $("time") ? $("time").value.trim() : "", length: $("length") ? Number($("length").value) : options.length };
+      case "model": return { ...options, shading: $("shading").value, wire: pressed($("wire")) };
+      case "animate": return { view: $("view").value, frames: Number($("frames").value), wire: pressed($("wire")) };
+      case "texture": return { swatches: group("swatches"), shading: $("shading").value };
+      case "vfx": return { view: $("view").value, backdrops: group("backdrops"), flipbooks: pressed($("flipbooks")) };
     }
-    return { ...options, shading: $("shading").value, wire: pressed($("wire")) };
   }
   function showOptions(o) {
-    if (kind === "ui") {
-      const on = o.devices.length ? o.devices : defaultDevices;
-      document.querySelectorAll("[data-device]").forEach((b) => press(b, on.includes(b.dataset.device)));
-      press($("boxes"), o.boxes);
-      if ($("time")) $("time").value = o.time;
-      if ($("length")) $("length").value = String(o.length);
-    } else {
-      $("shading").value = o.shading;
-      press($("wire"), o.wire);
+    switch (kind) {
+      case "ui":
+        showGroup("devices", o.devices);
+        press($("boxes"), o.boxes);
+        if ($("time")) $("time").value = o.time;
+        if ($("length")) $("length").value = String(o.length);
+        break;
+      case "model":
+        $("shading").value = o.shading;
+        press($("wire"), o.wire);
+        break;
+      case "animate":
+        $("view").value = o.view;
+        $("frames").value = String(o.frames);
+        press($("wire"), o.wire);
+        break;
+      case "texture":
+        showGroup("swatches", o.swatches);
+        $("shading").value = o.shading;
+        break;
+      case "vfx":
+        $("view").value = o.view;
+        showGroup("backdrops", o.backdrops);
+        press($("flipbooks"), o.flipbooks);
+        break;
     }
+    updatePlayable();
   }
   const pressed = (b) => b.getAttribute("aria-pressed") === "true";
   const press = (b, on) => b.setAttribute("aria-pressed", on ? "true" : "false");
-  const changed = () => { options = readOptions(); vscode.postMessage({ type: "options", options }); };
+  const changed = () => { options = readOptions(); vscode.postMessage({ type: "options", options }); updatePlayable(); };
+  // An effect's flipbooks and a rig at rest have nothing to play.
+  function updatePlayable() {
+    if (!$("play")) return;
+    const can = kind === "vfx" ? !pressed($("flipbooks")) : kind === "animate" ? $("clip").value !== "" && $("rig").value !== "" : true;
+    $("play").disabled = !can;
+    if (!can && pressed($("play"))) setPlayMode(false);
+  }
 
   document.querySelectorAll("button.toggle:not(#play)").forEach((b) => b.addEventListener("click", () => {
-    // Keep at least one device.
-    if (b.dataset.device && pressed(b) && document.querySelectorAll('[data-device][aria-pressed="true"]').length === 1) return;
+    // Keep at least one of a group (devices, swatches, backdrops).
+    const g = b.closest("[data-group]");
+    if (g && pressed(b) && g.querySelectorAll('[aria-pressed="true"]').length === 1) return;
     press(b, !pressed(b));
     changed();
   }));
-  if ($("shading")) $("shading").addEventListener("change", changed);
-  if ($("time")) $("time").addEventListener("change", changed);
-  if ($("length")) $("length").addEventListener("change", changed);
+  for (const id of ["shading", "time", "length", "view", "frames"]) if ($(id)) $(id).addEventListener("change", changed);
+
+  // ---- Animations: the rig and clip, from the files beside the one previewed ----
+  if (kind === "animate") {
+    const fill = (sel, names, value, none) => {
+      sel.innerHTML = (none ? '<option value="">' + esc(none) + '</option>' : "") +
+        names.map((n) => '<option value="' + esc(n) + '">' + esc(n.replace(/\\.(clip|rig)\\.json$/i, "")) + '</option>').join("");
+      sel.value = value;
+    };
+    window.addEventListener("message", (event) => {
+      const m = event.data;
+      if (m.type !== "targets") return;
+      fill($("rig"), m.rigs, m.rig, m.rigs.length ? "" : "No rig");
+      fill($("clip"), m.clips, m.clip, "Rest pose");
+      $("rigField").hidden = m.rigs.length < 2;
+      updatePlayable();
+    });
+    const target = () => { vscode.postMessage({ type: "target", rig: $("rig").value, clip: $("clip").value }); updatePlayable(); };
+    $("rig").addEventListener("change", target);
+    $("clip").addEventListener("change", target);
+  }
   $("refresh").addEventListener("click", () => vscode.postMessage({ type: "refresh" }));
 
   // ---- Warning and error counts, and their popup ----
@@ -1041,16 +1412,18 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
       if (player) return; // a still that finished as the animation started: keep the frames' counts
       const info = m.info;
       problems = {
-        warning: [...(info ? info.warnings : []), ...m.warnings],
+        warning: [...new Set([...(info ? info.warnings : []), ...m.warnings])],
         error: info ? info.problems : [],
         actions: [],
       };
       setCounts();
-      if (info) {
+      if (info && typeof info.stats === "string") {
+        $("stats").textContent = info.stats;
+      } else if (info) {
         const size = info.size ? info.size.map((n) => +n.toFixed(2)).join(" × ") + " " + (info.units || "studs") + "  ·  " : "";
         $("stats").textContent = size + info.triangles.toLocaleString() + " triangles  ·  " + info.vertices.toLocaleString() + " vertices  ·  " + info.parts + " parts";
       } else {
-        $("stats").textContent = kind === "ui" ? "Click the image to switch between fit and actual size" : "";
+        $("stats").textContent = kind === "model" ? "" : "Click the image to switch between fit and actual size";
       }
       $("meta").textContent = (m.renderer ? m.renderer + "  ·  " : "") + m.width + " × " + m.height;
     } else if (m.type === "frames") {
@@ -1077,8 +1450,8 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
     }
   });
 
-  // ---- GUIs: click to switch between fit and actual size ----
-  if (kind === "ui") {
+  // ---- Everything but models: click to switch between fit and actual size ----
+  if (kind !== "model") {
     img.addEventListener("click", () => {
       img.classList.toggle("actual");
       $("stage").classList.toggle("actual", img.classList.contains("actual"));
@@ -1093,13 +1466,13 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
   let playing = false;
   let clock = 0; // seconds into the animation
   let last = 0;
-  const hold = 0.6; // seconds the last frame stays before it loops
   const canvas = $("player");
   const ctx = canvas.getContext("2d");
 
+  const playTitle = $("play") ? $("play").title : "";
   function setPlayMode(on) {
     press($("play"), on);
-    $("play").title = on ? "Back to the still preview" : "Play the story's animation from when it mounts";
+    $("play").title = on ? "Back to the still preview" : playTitle;
     document.body.classList.toggle("playing", on);
     if ($("time")) $("time").disabled = on;
     if (!on) {
@@ -1115,7 +1488,8 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
     const prev = player;
     const frames = {};
     for (const d of m.devices) frames[d] = new Array(m.times.length);
-    player = { gen: m.gen, times: m.times, fps: m.fps, length: m.length, devices: m.devices, frames, prev, loaded: 0, total: m.total, done: false };
+    // hold: seconds the last frame stays before it loops (none for a looped clip, whose end is its start).
+    player = { gen: m.gen, times: m.times, fps: m.fps, length: m.length, hold: m.hold ?? 0.6, devices: m.devices, frames, prev, loaded: 0, total: m.total, done: false };
     $("progress").classList.add("on");
     $("scrub").max = String(m.times.length - 1);
     if (!prev) {
@@ -1146,7 +1520,7 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
     player.seconds = m.seconds;
     $("progress").classList.remove("on");
     img.classList.remove("stale");
-    problems = { warning: m.warnings, error: [], actions: [] };
+    problems = { warning: m.warnings, error: m.errors || [], actions: [] };
     setCounts();
     showProgress();
     if (!playing) play();
@@ -1169,7 +1543,7 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
 
   function play() {
     if (!player) return;
-    if (clock >= player.length + hold - 1e-6) clock = 0;
+    if (clock >= player.length + player.hold - 1e-6) clock = 0;
     playing = true;
     $("pause").innerHTML = icons.pause;
     $("pause").title = "Pause (Space)";
@@ -1186,7 +1560,7 @@ export function previewHtml(_webview: vscode.Webview, kind: BladePreviewKind, st
     // rAF's time can be a little before play() read the clock; a hidden tab doesn't skip ahead.
     clock += Math.max(0, Math.min(0.1, (now - last) / 1000));
     last = now;
-    if (clock >= player.length + hold) clock = 0;
+    if (clock >= player.length + player.hold) clock = 0;
     draw();
     requestAnimationFrame(tick);
   }

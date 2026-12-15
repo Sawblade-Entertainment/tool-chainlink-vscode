@@ -3,6 +3,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { AssetManager, loginCloud } from "./assets";
 import { BladePreviews } from "./blade";
+import { BladeChecker } from "./bladeCheck";
 import { Checker } from "./check";
 import { registerCompletions } from "./completion";
 import { output, reportMissing, runWithProgress, spawnLong } from "./cli";
@@ -22,7 +23,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const assets = new AssetManager(projects);
   const updater = new CliUpdater(context.globalState, serve);
   const blade = new BladePreviews(context, projects);
-  context.subscriptions.push(output, projects, checker, serve, deps, assets, blade, registerCompletions(projects), registerInstaller());
+  const bladeChecker = new BladeChecker(projects);
+  context.subscriptions.push(output, projects, checker, serve, deps, assets, blade, bladeChecker, registerCompletions(projects), registerInstaller());
 
   const command = (id: string, fn: (...args: any[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
 
